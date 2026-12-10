@@ -28,6 +28,7 @@ try {
   assert.equal(await page.locator('.mirror a').count(), 2);
   await page.setViewportSize({ width: 390, height: 844 });
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll('header nav a, footer a')].filter(a => getComputedStyle(a).display === 'none').map(a => a.textContent)), [], 'no link is hidden on phones');
   await page.screenshot({ path: '/tmp/evolve-hosting-mobile.png', fullPage: true });
   await page.setViewportSize({ width: 1440, height: 1050 });
   await page.getByText('Verify your own release', { exact: true }).click();
