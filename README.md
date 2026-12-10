@@ -2,7 +2,7 @@
 
 Publish a signed static application, run independent mirrors, and support its development and hosting through Fairground's direct payment rail. Browser apps can use JavaScript or WASM; this tool distributes their public files without requiring a central application server.
 
-[Open the workspace](https://www.evolvetech.dev/play/evolve-hosting/) · [Try Commons Board](https://www.evolvetech.dev/play/evolve-hosting/example/) · [Project notes](https://www.evolvetech.dev/projects/evolve-hosting/)
+[Open the workspace](https://www.evolvetech.dev/play/evolve-hosting/) | [Try Commons Board](https://www.evolvetech.dev/play/evolve-hosting/example/) | [Project notes](https://www.evolvetech.dev/projects/evolve-hosting/)
 
 **Early release.** The CLI, browser verifier, static export, mirror server, rollback and external-wallet support flow work. The two published example copies use EvolveTech's existing Netlify and Bunny providers. Community operators are welcome; none are claimed to be participating yet. The recorded recovery drill uses two independent local Node processes, not a global hosting network.
 
@@ -66,7 +66,9 @@ Activation verifies all files before changing a small active-state pointer. The 
 
 Doctor is offline unless `--check-mirrors` is passed. Network checks contact the signed mirror list, reject redirects and compare *reported* release identity; they do not attest to all HTML served by a remote operator. The public browser's checks have the same limitation. All commands support `--json`, nonzero failure exit codes, and safe errors without key material. `serve --json` prints one startup record and keeps running. See `node bin/evolve-hosting.mjs --help`.
 
-## Donations through Fairground
+## Support, through Fairground's payment rail
+
+Support is optional. Evolve Hosting is free and open source, and stays free either way. Support pays for hosting and development time. There are no rewards, perks or returns, and it is not tax-deductible. See [evolvetech.dev/support](https://www.evolvetech.dev/support/).
 
 New users can follow the [wallet setup walkthrough](https://www.evolvetech.dev/wallet-setup/) to save or restore an account, transfer ALGO without Meld, and check USDC readiness. No recovery credentials belong on that public guide.
 
@@ -74,7 +76,7 @@ The browser uses pinned, Apache-licensed [Fairground payment rail code](vendor/f
 
 The donor pastes a transaction ID to confirm it. The checker requires the correct network, asset, recipient, **exact** amount, unique note and confirmation window. Used IDs cannot satisfy another payment in that confirmation session. Split payments remain separate wallet actions; partial completion is possible. The application never signs a transaction, stores wallet keys, pools funds, or automatically retries payments. No card/bank checkout or automatic hosting rewards are included. An existing link opens Fairground's full support flow separately.
 
-Support entries are reviewed by the publisher and signed into the release. This is not automatic proof of an HTTP operator's ownership, service or expenses. There are no community operators in the example's payout list. The EvolveTech development fund was checked on 2026-11-04 local time and **was not opted in to receive USDC**. The UI checks again before offering payment links and refuses unavailable recipients. Fund activation requires its owner's ALGO setup and USDC opt-in; no money was moved during development.
+Support entries are reviewed by the publisher and signed into the release. This is not automatic proof of an HTTP operator's ownership, service or expenses. There are no community operators in the example's payout list. The EvolveTech development fund was checked on 2026-12-09 and can receive USDC. The UI checks again before offering payment links and refuses any recipient that cannot receive USDC. No money was moved during development.
 
 ## Cost model
 
@@ -94,7 +96,7 @@ npm run drill
 
 Tests cover wrong signers, corrupted assets, path and size limits, private material, safe activation, concurrent writers, rollback/downgrade handling, exports, CLI JSON, mirror errors and payment matching. Playwright exercises desktop/mobile, browser verification, safe rendering, failed mirrors, split donation fixtures and the working browser-only app. No wallet opens and no payment is sent in tests. `npm run drill` starts **two separate Node CLI processes** with separate stores, stops one, verifies the other and records timings in [the drill report](docs/drill-report.json).
 
-[Security and protocol](docs/security.md) · [Operations and cost record](docs/operations.md)
+[Security and protocol](docs/security.md) | [Operations and cost record](docs/operations.md)
 
 Apache License 2.0. Copyright 2026 Anthony Firn. Fairground source and license provenance are included under `vendor/fairground/`.
 

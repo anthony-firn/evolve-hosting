@@ -33,17 +33,17 @@ function render(release) {
   $('download').disabled = false; $('download-key').disabled = false; $('check-mirrors').disabled = false;
   $('assets').replaceChildren(...m.files.map((f) => { const item = el('li'); item.append(el('span', f.path), el('span', bytes(f.size))); item.title = f.sha256; return item; }));
   $('mirror-list').replaceChildren(...m.mirrors.map((mirror) => {
-    const row = el('div', undefined, 'mirror'), link = el('a', mirror.name + ' ↗'); link.href = mirror.url; link.target = '_blank'; link.rel = 'noopener noreferrer';
+    const row = el('div', undefined, 'mirror'), link = el('a', mirror.name); link.href = mirror.url; link.target = '_blank'; link.rel = 'noopener noreferrer';
     row.append(link, el('small', mirror.url), el('div', 'Not checked', 'status')); return row;
   }));
   if (!m.mirrors.length) $('mirror-list').append(el('p', 'No public mirrors are listed. You can still download and serve this release.'));
-  $('backend-description').textContent = m.backends.length ? m.backends.map(b => `${b.name}: ${b.purpose} (${b.url})`).join(' · ') : 'This application has no declared backend. Its public files are sufficient to run it. Browser-local data belongs to each origin.';
+  $('backend-description').textContent = m.backends.length ? m.backends.map(b => `${b.name}: ${b.purpose} (${b.url})`).join(' | ') : 'This application has no declared backend. Its public files are sufficient to run it. Browser-local data belongs to each origin.';
   $('fairground').href = m.support.fairgroundURL;
   $('recipients').replaceChildren(...m.support.recipients.map((r) => {
     const row = el('div', undefined, 'recipient'), label = el('label'), checkbox = el('input'); checkbox.type = 'checkbox'; checkbox.dataset.id = r.id;
     label.append(checkbox, document.createTextNode(r.name));
     const input = el('input'); input.type = 'text'; input.inputMode = 'decimal'; input.value = '5.00'; input.setAttribute('aria-label', `USDC amount for ${r.name}`); input.dataset.amount = r.id;
-    row.append(label, el('p', r.address, 'address'), el('small', `${r.role} · Publisher-reviewed · ${new URL(r.origin).hostname}`), input);
+    row.append(label, el('p', r.address, 'address'), el('small', `${r.role} | Publisher-reviewed | ${new URL(r.origin).hostname}`), input);
     for (const control of [input, checkbox]) control.addEventListener('input', invalidatePayments);
     return row;
   }));
@@ -71,7 +71,7 @@ $('check-mirrors').onclick = async () => {
   try {
     await Promise.all(release.manifest.mirrors.map(async (mirror, i) => {
       const row = $('mirror-list').children[i], state = row.querySelector('.status');
-      state.textContent = 'Checking…';
+      state.textContent = 'Checking...';
       try {
         const result = JSON.parse(await boundedText(new URL('.well-known/evolve-hosting.json', mirror.url), 256_000));
         if (result.schema !== 'evolve-hosting.mirror.v1' || result.releaseId !== release.id || result.fingerprint !== release.fingerprint) throw Error();
@@ -83,7 +83,7 @@ $('check-mirrors').onclick = async () => {
 $('prepare').onclick = async () => {
   if (!active) return;
   const release = active, current = ++planVersion, amounts = {};
-  $('prepare').disabled = true; $('payments').replaceChildren(); $('payment-status').textContent = 'Checking the selected recipients on Algorand mainnet…';
+  $('prepare').disabled = true; $('payments').replaceChildren(); $('payment-status').textContent = 'Checking the selected recipients on Algorand mainnet...';
   try {
     for (const check of $('recipients').querySelectorAll('input[type=checkbox]:checked')) {
       const value = [...$('recipients').querySelectorAll('[data-amount]')].find(n => n.dataset.amount === check.dataset.id).value;
@@ -116,7 +116,7 @@ $('prepare').onclick = async () => {
 async function start() {
   try {
     const inPortal = location.pathname.includes('/__evolve/'), root = inPortal ? new URL('../', location.href) : new URL('./', location.href);
-    if (inPortal) { $('open-example').href = root.href; $('open-example').textContent = 'Open this mirrored app →'; }
+    if (inPortal) { $('open-example').href = root.href; $('open-example').textContent = 'Open this mirrored app'; }
     const [bundle, key] = await Promise.all([
       boundedText(new URL(inPortal ? '__evolve/release.json' : 'demo.release.json', root)),
       boundedText(new URL(inPortal ? '__evolve/publisher.pub.pem' : 'publisher.pub.pem', root), 16_000),
