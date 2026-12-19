@@ -2,10 +2,13 @@ import { lookup as dnsLookup } from 'node:dns/promises';
 import { BlockList } from 'node:net';
 import { verifyBundle, readBounded } from './release.mjs';
 import { LIMITS, publicURL } from './protocol.mjs';
-// Mirror checks never contact unspecified, loopback, private, shared (CGNAT), link-local or unique-local addresses.
+// Mirror checks never contact non-public addresses: unspecified, loopback, private, shared (CGNAT), link-local,
+// protocol-assignment, benchmarking, multicast and reserved IPv4; and in IPv6 the same plus unique-local,
+// site-local, multicast and the forms that embed an IPv4 address (compatible, translated, NAT64, 6to4).
+// IPv4-mapped IPv6 addresses are matched against the IPv4 rules by BlockList.
 const internal = new BlockList();
-for (const [net, bits] of [['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8], ['169.254.0.0', 16], ['172.16.0.0', 12], ['192.168.0.0', 16]]) internal.addSubnet(net, bits, 'ipv4');
-for (const [net, bits] of [['::', 128], ['::1', 128], ['fc00::', 7], ['fe80::', 10]]) internal.addSubnet(net, bits, 'ipv6');
+for (const [net, bits] of [['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8], ['169.254.0.0', 16], ['172.16.0.0', 12], ['192.0.0.0', 24], ['192.168.0.0', 16], ['198.18.0.0', 15], ['224.0.0.0', 4], ['240.0.0.0', 4]]) internal.addSubnet(net, bits, 'ipv4');
+for (const [net, bits] of [['::', 96], ['::ffff:0:0:0', 96], ['64:ff9b::', 96], ['64:ff9b:1::', 48], ['2002::', 16], ['fc00::', 7], ['fe80::', 10], ['fec0::', 10], ['ff00::', 8]]) internal.addSubnet(net, bits, 'ipv6');
 async function bounded(request, url, maximum) {
   const response = await request(url, { redirect: 'error', signal: AbortSignal.timeout(5000), headers: { Accept: 'application/json' } });
   if (!response.ok) throw Error();

@@ -38,18 +38,25 @@ test('doctor is offline by default and explicitly labels mirror metadata claims'
   assert.equal(unavailable.ok, false); assert.ok(!JSON.stringify(unavailable).includes('private failure detail'));
 });
 
-test('doctor never contacts loopback, private or link-local mirror addresses, including through DNS', async t => {
+test('doctor never contacts non-public mirror addresses, including through DNS', async t => {
   const f = await fixture(t);
-  f.config.mirrors = ['http://127.0.0.1:9999/', 'http://localhost:9999/', 'https://[::1]/', 'https://10.1.2.3/', 'https://169.254.169.254/', 'https://[fe80::1]/', 'https://[::ffff:192.168.1.1]/', 'https://internal.example/']
-    .map((url, i) => ({ name: `Internal ${i}`, url }));
-  const next = await f.next();
-  let calls = 0;
+  const urls = ['http://127.0.0.1:9999/', 'http://localhost:9999/', 'https://[::1]/', 'https://10.1.2.3/', 'https://169.254.169.254/', 'https://[fe80::1]/', 'https://[::ffff:192.168.1.1]/', 'https://internal.example/',
+    'https://[64:ff9b::a00:1]/', 'https://[64:ff9b:1::a00:1]/', 'https://[2002:a00:1::]/', 'https://[::10.0.0.1]/', 'https://[::ffff:0:10.0.0.1]/', 'https://[fec0::1]/', 'https://[ff02::1]/',
+    'https://192.0.0.1/', 'https://198.18.0.1/', 'https://224.0.0.1/', 'https://240.0.0.1/', 'https://255.255.255.255/'];
   const lookup = async (host, options) => host === 'internal.example' ? [{ address: '203.0.113.10', family: 4 }, { address: '192.168.4.20', family: 4 }] : dnsLookup(host, options);
-  const result = await doctor({ bundle: next, key: f.key, checkMirrors: true, lookup, fetch: async () => { calls++; throw Error('contacted'); } });
-  assert.equal(calls, 0); assert.equal(result.ok, false); assert.equal(result.checks.length, 9);
-  for (const check of result.checks.slice(1)) assert.match(check.message, /not contacted/);
-  await doctor({ bundle: next, key: f.key, checkMirrors: true, allowLocal: true, lookup, fetch: async () => { calls++; throw Error('contacted'); } });
-  assert.equal(calls, 8, 'an operator can still check its own local mirrors by opting in');
+  let calls = 0, localCalls = 0, sequence = 2;
+  for (let i = 0; i < urls.length; i += 12) {
+    f.config.mirrors = urls.slice(i, i + 12).map((url, j) => ({ name: `Internal ${i + j}`, url }));
+    const next = await f.next(sequence++);
+    const result = await doctor({ bundle: next, key: f.key, checkMirrors: true, lookup, fetch: async () => { calls++; throw Error('contacted'); } });
+    assert.equal(result.ok, false);
+    result.checks.slice(1).forEach((check, j) => assert.match(check.message, /not contacted/, urls[i + j]));
+    await doctor({ bundle: next, key: f.key, checkMirrors: true, allowLocal: true, lookup, fetch: async () => { localCalls++; throw Error('contacted'); } });
+  }
+  assert.equal(calls, 0); assert.equal(localCalls, urls.length, 'an operator can still check its own local mirrors by opting in');
+  f.config.mirrors = [{ name: 'Public IPv6', url: 'https://[2001:db8::1]/' }];
+  await doctor({ bundle: await f.next(sequence), key: f.key, checkMirrors: true, fetch: async () => { calls++; throw Error('contacted'); } });
+  assert.equal(calls, 1, 'public addresses are still checked');
 });
 
 test('doctor reports a listed mirror serving a newer release signed by the same key, and ignores newer claims under another key', async t => {
