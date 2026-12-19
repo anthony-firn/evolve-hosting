@@ -1,8 +1,15 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { spawnSync } from 'node:child_process';
+import { generateKeyPairSync, sign } from 'node:crypto';
+import { lookup as dnsLookup } from 'node:dns/promises';
+import { readFile } from 'node:fs/promises';
 import { fixture } from './helpers.mjs';
 import { doctor } from '../src/doctor.mjs';
+import { verifyBundle } from '../src/release.mjs';
+import { canonical } from '../src/protocol.mjs';
+import { mirrorMetadata } from '../src/server.mjs';
+const publicDNS = async () => [{ address: '203.0.113.10', family: 4 }];
 const cli = args => {
   const result = spawnSync(process.execPath, [new URL('../bin/evolve-hosting.mjs', import.meta.url).pathname, ...args, '--json'], { encoding: 'utf8' });
   return { ...result, parsed: JSON.parse(result.stdout) };
@@ -20,13 +27,48 @@ test('CLI returns machine-readable success and safe errors without printing key 
 
 test('doctor is offline by default and explicitly labels mirror metadata claims', async t => {
   const f = await fixture(t);
-  f.config.mirrors = [{ name: 'Fixture', url: 'http://127.0.0.1:9999/' }];
+  f.config.mirrors = [{ name: 'Fixture', url: 'https://mirror.example/' }];
   const next = await f.next();
   let calls = 0;
   const request = async () => { calls++; return Response.json({ schema: 'evolve-hosting.mirror.v1', releaseId: 'wrong', fingerprint: f.release.fingerprint }); };
-  const offline = await doctor({ bundle: next, key: f.key, fetch: request }); assert.equal(calls, 0); assert.equal(offline.ok, true); assert.equal(offline.paymentsTested, false);
-  const online = await doctor({ bundle: next, key: f.key, checkMirrors: true, fetch: request }); assert.equal(calls, 1); assert.equal(online.ok, false);
+  const offline = await doctor({ bundle: next, key: f.key, fetch: request, lookup: publicDNS }); assert.equal(calls, 0); assert.equal(offline.ok, true); assert.equal(offline.paymentsTested, false);
+  const online = await doctor({ bundle: next, key: f.key, checkMirrors: true, fetch: request, lookup: publicDNS }); assert.equal(calls, 1); assert.equal(online.ok, false);
   assert.equal(online.checks[1].code, 'mirror');
-  const unavailable = await doctor({ bundle: next, key: f.key, checkMirrors: true, fetch: async () => { throw Error('private failure detail'); } });
+  const unavailable = await doctor({ bundle: next, key: f.key, checkMirrors: true, fetch: async () => { throw Error('private failure detail'); }, lookup: publicDNS });
   assert.equal(unavailable.ok, false); assert.ok(!JSON.stringify(unavailable).includes('private failure detail'));
+});
+
+test('doctor never contacts loopback, private or link-local mirror addresses, including through DNS', async t => {
+  const f = await fixture(t);
+  f.config.mirrors = ['http://127.0.0.1:9999/', 'http://localhost:9999/', 'https://[::1]/', 'https://10.1.2.3/', 'https://169.254.169.254/', 'https://[fe80::1]/', 'https://[::ffff:192.168.1.1]/', 'https://internal.example/']
+    .map((url, i) => ({ name: `Internal ${i}`, url }));
+  const next = await f.next();
+  let calls = 0;
+  const lookup = async (host, options) => host === 'internal.example' ? [{ address: '203.0.113.10', family: 4 }, { address: '192.168.4.20', family: 4 }] : dnsLookup(host, options);
+  const result = await doctor({ bundle: next, key: f.key, checkMirrors: true, lookup, fetch: async () => { calls++; throw Error('contacted'); } });
+  assert.equal(calls, 0); assert.equal(result.ok, false); assert.equal(result.checks.length, 9);
+  for (const check of result.checks.slice(1)) assert.match(check.message, /not contacted/);
+  await doctor({ bundle: next, key: f.key, checkMirrors: true, allowLocal: true, lookup, fetch: async () => { calls++; throw Error('contacted'); } });
+  assert.equal(calls, 8, 'an operator can still check its own local mirrors by opting in');
+});
+
+test('doctor reports a listed mirror serving a newer release signed by the same key, and ignores newer claims under another key', async t => {
+  const f = await fixture(t);
+  f.config.mirrors = [{ name: 'Fresh', url: 'https://fresh.example/' }, { name: 'Forged', url: 'https://forged.example/' }];
+  const current = await f.next(2), newerPath = await f.next(3), newerBytes = await readFile(newerPath), newer = verifyBundle(newerBytes, f.key);
+  const forged = structuredClone(newer.envelope); forged.manifest.sequence = 9;
+  forged.signature = sign(null, Buffer.from(canonical(forged.manifest)), generateKeyPairSync('ed25519').privateKey).toString('base64');
+  const routes = {
+    'https://fresh.example/.well-known/evolve-hosting.json': () => Response.json(mirrorMetadata(newer)),
+    'https://fresh.example/__evolve/release.json': () => new Response(newerBytes),
+    'https://forged.example/.well-known/evolve-hosting.json': () => Response.json({ ...mirrorMetadata(newer), manifest: forged.manifest }),
+    'https://forged.example/__evolve/release.json': () => Response.json(forged),
+  };
+  const request = async (url) => routes[String(url)]();
+  const stale = await doctor({ bundle: current, key: f.key, checkMirrors: true, fetch: request, lookup: publicDNS });
+  assert.equal(stale.ok, false);
+  assert.equal(stale.checks[1].newerSequence, 3); assert.match(stale.checks[1].message, /newer release signed by this key/);
+  assert.equal(stale.checks[2].ok, false); assert.equal(stale.checks[2].newerSequence, undefined);
+  const latest = await doctor({ bundle: newerPath, key: f.key, checkMirrors: true, fetch: request, lookup: publicDNS });
+  assert.equal(latest.checks[1].ok, true); assert.equal(latest.checks[1].newerSequence, undefined);
 });

@@ -1,18 +1,39 @@
+import { lookup as dnsLookup } from 'node:dns/promises';
+import { BlockList } from 'node:net';
 import { verifyBundle, readBounded } from './release.mjs';
-import { publicURL } from './protocol.mjs';
-export async function doctor({ bundle, key, checkMirrors = false, fetch: request = globalThis.fetch }) {
+import { LIMITS, publicURL } from './protocol.mjs';
+// Mirror checks never contact unspecified, loopback, private, shared (CGNAT), link-local or unique-local addresses.
+const internal = new BlockList();
+for (const [net, bits] of [['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8], ['169.254.0.0', 16], ['172.16.0.0', 12], ['192.168.0.0', 16]]) internal.addSubnet(net, bits, 'ipv4');
+for (const [net, bits] of [['::', 128], ['::1', 128], ['fc00::', 7], ['fe80::', 10]]) internal.addSubnet(net, bits, 'ipv6');
+async function bounded(request, url, maximum) {
+  const response = await request(url, { redirect: 'error', signal: AbortSignal.timeout(5000), headers: { Accept: 'application/json' } });
+  if (!response.ok) throw Error();
+  const reader = response.body.getReader(); let length = 0; const chunks = [];
+  try { while (true) { const { done, value } = await reader.read(); if (done) break; length += value.length; if (length > maximum) throw Error(); chunks.push(value); } }
+  finally { await reader.cancel().catch(() => {}); }
+  return Buffer.concat(chunks);
+}
+export async function doctor({ bundle, key, checkMirrors = false, allowLocal = false, fetch: request = globalThis.fetch, lookup = dnsLookup }) {
   const release = verifyBundle(await readBounded(bundle), key);
   const checks = [{ code: 'release', ok: true, message: 'Signature, asset hashes, paths and limits verified against supplied trust key.' }];
   if (checkMirrors) for (const mirror of release.manifest.mirrors) {
     try {
-      const url = new URL('.well-known/evolve-hosting.json', publicURL(mirror.url, { loopback: true }));
-      const response = await request(url, { redirect: 'error', signal: AbortSignal.timeout(5000), headers: { Accept: 'application/json' } });
-      if (!response.ok) throw Error();
-      const reader = response.body.getReader(); let length = 0; const chunks = [];
-      try { while (true) { const { done, value } = await reader.read(); if (done) break; length += value.length; if (length > 256_000) throw Error(); chunks.push(value); } }
-      finally { await reader.cancel().catch(() => {}); }
-      const metadata = JSON.parse(Buffer.concat(chunks).toString());
-      const ok = metadata.schema === 'evolve-hosting.mirror.v1' && metadata.releaseId === release.id && metadata.fingerprint === release.fingerprint;
+      const base = publicURL(mirror.url, { loopback: true });
+      const addresses = await lookup(base.hostname.replace(/^\[|\]$/g, ''), { all: true, verbatim: true });
+      if (!allowLocal && (!addresses.length || addresses.some((a) => internal.check(a.address, a.family === 6 ? 'ipv6' : 'ipv4')))) {
+        checks.push({ code: 'mirror', name: mirror.name, ok: false, message: 'Mirror resolves to a loopback, private or link-local address; not contacted. Pass --allow-local to check it.' }); continue;
+      }
+      const metadata = JSON.parse((await bounded(request, new URL('.well-known/evolve-hosting.json', base), 256_000)).toString());
+      const sameKey = metadata.schema === 'evolve-hosting.mirror.v1' && metadata.fingerprint === release.fingerprint;
+      if (sameKey && metadata.releaseId !== release.id && metadata.manifest?.sequence > release.manifest.sequence) {
+        // Freshness: only a release this same key signed for this project counts as newer.
+        const newer = verifyBundle(await bounded(request, new URL('__evolve/release.json', base), LIMITS.bundle), key);
+        if (newer.manifest.project.id !== release.manifest.project.id || newer.manifest.sequence <= release.manifest.sequence) throw Error();
+        checks.push({ code: 'mirror', name: mirror.name, ok: false, newerSequence: newer.manifest.sequence, message: `Endpoint serves a newer release signed by this key (sequence ${newer.manifest.sequence}). This bundle is out of date.` });
+        continue;
+      }
+      const ok = sameKey && metadata.releaseId === release.id;
       checks.push({ code: 'mirror', name: mirror.name, ok, message: ok ? 'Endpoint reports matching release; this is not remote HTML attestation.' : 'Endpoint reports a different release or trust key.' });
     } catch { checks.push({ code: 'mirror', name: mirror.name, ok: false, message: 'Mirror unavailable, redirected or returned invalid metadata.' }); }
   }

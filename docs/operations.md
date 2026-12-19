@@ -27,7 +27,7 @@ Near-zero **required publisher cost** is a design target for small static applic
 
 ## Runbook
 
-1. Obtain a reviewed release and independently trusted public key. Run offline `verify` and inspect project, mirrors, dependencies and support recipients.
+1. Obtain a reviewed release and independently trusted public key. Run offline `verify` and inspect project, mirrors, dependencies and support recipients. Before activating a bundle in a new store, run `doctor --check-mirrors`: a fresh store accepts any validly signed sequence, and the check reports a listed mirror that serves a newer release signed by the same key.
 2. Activate into a private operator-owned store, or export to a new directory. Keep existing verified copies until the replacement is checked.
 3. Test `/`, `/.well-known/evolve-hosting.json`, and `/__evolve/`. Review HTTPS, MIME, CSP and CORS if exposing the mirror publicly. Publish your own reachable URL through the project's reviewed mirror process.
 4. For a failed update, leave the prior pointer in place. For a valid but unwanted update, use explicit `rollback`, then test the app. Do not lower `sequence` or edit state to bypass the replay barrier.

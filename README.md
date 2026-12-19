@@ -64,7 +64,7 @@ node bin/evolve-hosting.mjs doctor --bundle public/demo.release.json --key publi
 
 Activation verifies all files before changing a small active-state pointer. The previous release remains available for explicit rollback; the highest activated sequence is retained to reject replayed updates. The running Node mirror notices pointer changes. A store pins one project and trust key. No automatic key replacement or remote update installation occurs.
 
-Doctor is offline unless `--check-mirrors` is passed. Network checks contact the signed mirror list, reject redirects and compare *reported* release identity; they do not attest to all HTML served by a remote operator. The public browser's checks have the same limitation. All commands support `--json`, nonzero failure exit codes, and safe errors without key material. `serve --json` prints one startup record and keeps running. See `node bin/evolve-hosting.mjs --help`.
+Doctor is offline unless `--check-mirrors` is passed. Network checks contact the signed mirror list, skip loopback, private and link-local addresses unless you pass `--allow-local`, reject redirects and compare *reported* release identity; they do not attest to all HTML served by a remote operator. A listed mirror serving a newer release signed by the same key is reported, and the bundle being checked is marked out of date. The public browser's checks have the same limitation. All commands support `--json`, nonzero failure exit codes, and safe errors without key material. `serve --json` prints one startup record and keeps running. See `node bin/evolve-hosting.mjs --help`.
 
 ## Support, through Fairground's payment rail
 
