@@ -2,6 +2,8 @@
 
 Publish a signed static application, run independent mirrors, and support its development and hosting through Fairground's direct payment rail. Browser apps can use JavaScript or WASM; this tool distributes their public files without requiring a central application server.
 
+[![Verify releases and mirrors](https://github.com/anthony-firn/evolve-hosting/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/anthony-firn/evolve-hosting/actions/workflows/ci.yml?query=branch%3Amain)
+
 [Open the workspace](https://www.evolvetech.dev/play/evolve-hosting/) | [Try Commons Board](https://www.evolvetech.dev/play/evolve-hosting/example/) | [Project notes](https://www.evolvetech.dev/projects/evolve-hosting/)
 
 **Early release.** The CLI, browser verifier, static export, mirror server, rollback and external-wallet support flow work. The two published example copies use EvolveTech's existing Netlify and Bunny providers. Community operators are welcome; none are claimed to be participating yet. The recorded recovery drill uses two independent local Node processes, not a global hosting network.
