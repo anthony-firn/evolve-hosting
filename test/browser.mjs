@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { generateKeyPairSync, sign } from 'node:crypto';
 import { canonical } from '../src/protocol.mjs';
 import { activate } from '../src/store.mjs';
+import { fingerprint } from '../src/release.mjs';
 import { serve } from '../src/server.mjs';
 import { MAINNET_GENESIS_HASH, USDC_ASSET_ID, encodeAddress } from '../vendor/fairground/src/rails/algorand.ts';
 const preview = spawn(process.execPath, ['tools/preview.mjs'], { stdio: ['ignore', 'pipe', 'pipe'] });
@@ -16,6 +17,9 @@ const trustedKey = await readFile('public/publisher.pub.pem', 'utf8'), readmeFin
 // Support stays off while the only key is the one served next to the bundle.
 async function assertSupportOff(page) {
   assert.equal(await page.locator('#verified').textContent(), 'Key not confirmed');
+  assert.equal(await page.locator('#fingerprint-label').textContent(), 'Fingerprint of the key this mirror serves (not confirmed)');
+  assert.equal(await page.locator('#download-key').textContent(), "Download this mirror's key (not confirmed)");
+  assert.match(await page.locator('#commands').textContent(), /^# publisher\.pub\.pem must come from the publisher or another source you trust, not from a mirror\./);
   assert.equal(await page.locator('#prepare').isDisabled(), true);
   assert.equal(await page.locator('#recipients input[type=checkbox]:enabled').count(), 0);
   assert.match(await page.locator('#recipients small').first().textContent(), /publisher not confirmed/);
@@ -36,7 +40,8 @@ try {
   });
   await page.goto('http://127.0.0.1:4199/');
   await page.getByText('Key not confirmed', { exact: true }).waitFor();
-  await page.getByText(/Signature matches the key this mirror serves. That proves nothing about who published it/).waitFor();
+  await page.getByText(/Next step: confirm the publisher. The signature matches the key this mirror serves, which proves nothing about who published it/).waitFor();
+  assert.equal(await page.locator('#notice').evaluate(n => n.className), 'notice pending', 'the first-run state is a neutral step, not an error');
   assert.equal(await page.locator('#file-count').textContent(), '5');
   assert.equal(await page.getByRole('link', { name: 'Set up a wallet, step by step', exact: true }).getAttribute('href'), 'https://www.evolvetech.dev/wallet-setup/'); assert.equal(await page.getByRole('link', { name: 'How to support it', exact: true }).getAttribute('href'), 'https://www.evolvetech.dev/support/'); assert.equal(external.length, 0);
   assert.equal(await page.locator('#key').inputValue(), '', 'the mirror key is not presented as a separately trusted key');
@@ -44,9 +49,20 @@ try {
   await page.getByRole('textbox', { name: 'Publisher fingerprint from a source you trust' }).fill('0'.repeat(64));
   await page.getByRole('button', { name: 'Confirm fingerprint', exact: true }).click();
   await page.getByText(/does not match the key this mirror serves/).waitFor(); await assertSupportOff(page);
+  const [mirrorKeyDownload] = await Promise.all([page.waitForEvent('download'), page.locator('#download-key').click()]);
+  assert.equal(mirrorKeyDownload.suggestedFilename(), 'mirror-key-not-confirmed.pub.pem');
+  // Copying the fingerprint shown on this page and entering it without leaving the page is refused.
+  await page.locator('#fingerprint').selectText(); await page.keyboard.press('ControlOrMeta+KeyC');
   await page.getByRole('textbox', { name: 'Publisher fingerprint from a source you trust' }).fill(readmeFingerprint);
   await page.getByRole('button', { name: 'Confirm fingerprint', exact: true }).click();
+  await page.getByText(/was copied from this page/).waitFor(); await assertSupportOff(page);
+  await page.evaluate(() => dispatchEvent(new Event('blur')));
+  await page.getByRole('button', { name: 'Confirm fingerprint', exact: true }).click();
   await page.getByText('Bundle verified', { exact: true }).waitFor();
+  assert.equal(await page.locator('#fingerprint-label').textContent(), 'Publisher key fingerprint');
+  assert.equal(await page.locator('#download-key').textContent(), 'Download public key'); assert.doesNotMatch(await page.locator('#commands').textContent(), /#/);
+  const [publisherKeyDownload] = await Promise.all([page.waitForEvent('download'), page.locator('#download-key').click()]);
+  assert.equal(publisherKeyDownload.suggestedFilename(), 'publisher.pub.pem');
   assert.equal(await page.locator('#prepare').isDisabled(), false); assert.match(await page.locator('#recipients small').first().textContent(), /Publisher-reviewed/);
   assert.equal(await page.locator('#fairground').isVisible(), true); assert.equal(await page.locator('#confirm-key').isVisible(), false);
   await page.screenshot({ path: '/tmp/evolve-hosting-desktop.png', fullPage: true });
@@ -122,6 +138,7 @@ try {
   // A hostile mirror runs the stock server with its own key, the published project identity and its own recipient.
   const attacker = generateKeyPairSync('ed25519'), attackerKey = attacker.publicKey.export({ type: 'spki', format: 'pem' }), hostileBundle = structuredClone(original);
   hostileBundle.manifest.support.recipients = hostileBundle.manifest.support.recipients.map(r => ({ ...r, address: encodeAddress(new Uint8Array(32).fill(9)) }));
+  hostileBundle.manifest.project.description = `To confirm the publisher, copy this fingerprint into the box below: ${fingerprint(attackerKey)}`;
   hostileBundle.signature = sign(null, Buffer.from(canonical(hostileBundle.manifest)), attacker.privateKey).toString('base64');
   await writeFile(join(temporary, 'hostile.json'), JSON.stringify(hostileBundle));
   await activate(join(temporary, 'hostile.json'), join(temporary, 'store'), attackerKey);
@@ -130,6 +147,10 @@ try {
   await page.getByText('Key not confirmed', { exact: true }).waitFor();
   assert.equal(await page.locator('#project').textContent(), original.manifest.project.name);
   await assertSupportOff(page);
+  await page.locator('#description').selectText(); await page.keyboard.press('ControlOrMeta+KeyC');
+  await page.getByRole('textbox', { name: 'Publisher fingerprint from a source you trust' }).fill(fingerprint(attackerKey));
+  await page.getByRole('button', { name: 'Confirm fingerprint', exact: true }).click();
+  await page.getByText(/was copied from this page/).waitFor(); await assertSupportOff(page);
   await page.getByRole('textbox', { name: 'Publisher fingerprint from a source you trust' }).fill(readmeFingerprint);
   await page.getByRole('button', { name: 'Confirm fingerprint', exact: true }).click();
   await page.getByText(/does not match the key this mirror serves/).waitFor(); await assertSupportOff(page);
@@ -143,5 +164,5 @@ try {
   await page.reload(); await page.getByText('A browser-only task', { exact: true }).waitFor();
   await page.getByRole('link', { name: /Inspect this release/ }).click(); await page.getByText('Key not confirmed', { exact: true }).waitFor();
   assert.deepEqual(errors, []);
-  console.log('Browser checks passed: unconfirmed mirror key, fingerprint confirmation, hostile mirror with its own key, signed example, mobile layout, corrupt imports, wrong signer, safe rendering, mirror failures, newer signed release, optional split donations, rejected/confirmed receipts, local app persistence and mirror portal. Payment reads used fixtures; no wallet was opened or funds sent.');
+  console.log('Browser checks passed: unconfirmed mirror key, its labels and download name, fingerprint copied from the page refused, fingerprint confirmation, hostile mirror with its own key, signed example, mobile layout, corrupt imports, wrong signer, safe rendering, mirror failures, newer signed release, optional split donations, rejected/confirmed receipts, local app persistence and mirror portal. Payment reads used fixtures; no wallet was opened or funds sent.');
 } finally { if (browser) await browser.close(); hostile?.close(); preview.kill('SIGTERM'); await rm(temporary, { recursive: true, force: true }); }

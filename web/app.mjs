@@ -4,15 +4,20 @@ import { algorandUsdc, donationPlan, prepareDonation, fetchDonationReceipt } fro
 const $ = (id) => document.getElementById(id);
 const el = (tag, text, className) => { const node = document.createElement(tag); if (text !== undefined) node.textContent = text; if (className) node.className = className; return node; };
 const bytes = (n) => n < 1000 ? `${n} B` : `${(n / 1000).toFixed(1)} KB`;
-const commands = `node bin/evolve-hosting.mjs verify --bundle release.evolve.json --key publisher.pub.pem
+const commandsFor = (trusted) => (trusted ? '' : '# publisher.pub.pem must come from the publisher or another source you trust, not from a mirror.\n') + `node bin/evolve-hosting.mjs verify --bundle release.evolve.json --key publisher.pub.pem
 node bin/evolve-hosting.mjs activate --bundle release.evolve.json --key publisher.pub.pem --store .state/mirror
 node bin/evolve-hosting.mjs serve --key publisher.pub.pem --store .state/mirror`;
-$('commands').textContent = commands;
+$('commands').textContent = commandsFor(false);
 let active = null, candidate = null, verifyVersion = 0, planVersion = 0, used = new Set();
-const notice = (message, error = false) => { $('notice').textContent = message; $('notice').classList.toggle('error', error); };
+const notice = (message, state = false) => { $('notice').textContent = message; $('notice').classList.toggle('error', state === true); $('notice').classList.toggle('pending', state === 'pending'); };
 const message = (error) => error?.code ? error.message : 'Could not complete this operation. Check the input or connection and try again.';
 // A key fetched from the same mirror as the bundle proves only consistency. Support turns on once the key comes from elsewhere.
-const confirmed = (release) => release?.source !== 'mirror';
+const confirmed = (release) => release?.source === 'pasted' || release?.source === 'fingerprint';
+// Narrow guard: text copied from this page (which the mirror controls) and entered before the window lost focus
+// cannot have come from an outside source. A fingerprint typed by hand, dragged, or copied after switching away is not detected.
+let copiedHere = '';
+document.addEventListener('copy', () => { copiedHere = String(getSelection()).replace(/[\s:]/g, '').toLowerCase(); });
+addEventListener('blur', () => { copiedHere = ''; });
 function download(text, name, type) {
   const url = URL.createObjectURL(new Blob([text], { type })), link = el('a'); link.href = url; link.download = name; link.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
@@ -32,9 +37,11 @@ function render(release) {
   $('size').textContent = bytes(m.files.reduce((n, f) => n + f.size, 0)); $('backend-count').textContent = m.backends.length;
   $('project').textContent = m.project.name; $('description').textContent = m.project.description;
   $('release-hash').textContent = release.id; $('fingerprint').textContent = release.fingerprint;
+  $('fingerprint-label').textContent = trusted ? 'Publisher key fingerprint' : 'Fingerprint of the key this mirror serves (not confirmed)';
+  $('download-key').textContent = trusted ? 'Download public key' : "Download this mirror's key (not confirmed)"; $('commands').textContent = commandsFor(trusted);
   $('verified').textContent = trusted ? 'Bundle verified' : 'Key not confirmed'; $('verified').classList.toggle('unconfirmed', !trusted); $('confirm-key').hidden = trusted;
   notice(trusted ? (release.source === 'fingerprint' ? 'Fingerprint confirmed. Signature and every public asset verified against this publisher key.' : 'Signature and every public asset verified against the publisher key you supplied.')
-    : 'Signature matches the key this mirror serves. That proves nothing about who published it. Support links stay off until you confirm the publisher fingerprint or paste the publisher key from a source you trust.', !trusted);
+    : "Next step: confirm the publisher. The signature matches the key this mirror serves, which proves nothing about who published it. Enter the publisher fingerprint from the publisher's README or another place you trust, or paste the publisher key. Support links turn on after that.", trusted ? false : 'pending');
   $('download').disabled = false; $('download-key').disabled = false; $('check-mirrors').disabled = false;
   $('assets').replaceChildren(...m.files.map((f) => { const item = el('li'); item.append(el('span', f.path), el('span', bytes(f.size))); item.title = f.sha256; return item; }));
   $('mirror-list').replaceChildren(...m.mirrors.map((mirror) => {
@@ -52,7 +59,7 @@ function render(release) {
     for (const control of [input, checkbox]) control.addEventListener('input', invalidatePayments);
     return row;
   }));
-  $('operators').textContent = !trusted ? 'Support is off: this key came from the mirror being checked.' : m.support.recipients.some(r => r.role === 'hosting') ? 'Hosting recipients are reviewed by this publisher. There are no traffic-based rewards.' : 'No community hosting recipients are listed yet. You can run a mirror without donating.';
+  $('operators').textContent = !trusted ? 'Support turns on after you confirm the publisher above. The key on this page came from the mirror being checked.' : m.support.recipients.some(r => r.role === 'hosting') ? 'Hosting recipients are reviewed by this publisher. There are no traffic-based rewards.' : 'No community hosting recipients are listed yet. You can run a mirror without donating.';
   $('prepare').disabled = !trusted || !m.support.recipients.length;
   invalidatePayments();
 }
@@ -63,6 +70,7 @@ $('verify').onclick = async () => {
 };
 $('confirm-fingerprint').onclick = () => {
   const release = active, typed = $('trusted-fingerprint').value.replace(/[\s:]/g, '').toLowerCase(); if (!release) return;
+  if (/^[a-f0-9]{64}$/.test(typed) && copiedHere.includes(typed)) return notice("That fingerprint was copied from this page, and this mirror controls what the page shows. Get it from the publisher's README or another place you trust.", true);
   if (typed !== release.fingerprint) return notice(/^[a-f0-9]{64}$/.test(typed) ? 'That fingerprint does not match the key this mirror serves. Do not send support through this copy.' : 'Paste the 64-character SHA-256 fingerprint.', true);
   release.source = 'fingerprint'; render(release);
 };
@@ -73,8 +81,8 @@ $('bundle').onchange = async (event) => {
   candidate = await file.text(); notice('File loaded locally. Verify it against your separately trusted public key.');
 };
 $('download').onclick = () => active && download(active.text, 'release.evolve.json', 'application/json');
-$('download-key').onclick = () => active && download(active.pem, 'publisher.pub.pem', 'text/plain');
-$('copy').onclick = async () => { try { await navigator.clipboard.writeText(commands); $('copy').textContent = 'Copied'; } catch { $('copy').textContent = 'Select and copy the commands above'; } };
+$('download-key').onclick = () => active && download(active.pem, confirmed(active) ? 'publisher.pub.pem' : 'mirror-key-not-confirmed.pub.pem', 'text/plain');
+$('copy').onclick = async () => { try { await navigator.clipboard.writeText($('commands').textContent); $('copy').textContent = 'Copied'; } catch { $('copy').textContent = 'Select and copy the commands above'; } };
 $('check-mirrors').onclick = async () => {
   const release = active; if (!release) return;
   $('check-mirrors').disabled = true; let newest = null;
