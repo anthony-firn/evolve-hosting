@@ -55,6 +55,20 @@ test('mirror serves verified memory, exposes no state files, rejects writes and 
   assert.equal((await fetch(origin)).status, 503);
 });
 
+test('a broken active release is not re-read and re-verified on every request', async t => {
+  const f = await fixture(t); await activate(f.bundle, f.store, f.key);
+  const server = await serve({ store: f.store, key: f.key, port: 0, retryMs: 800 }); t.after(() => server.close());
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  await activate(await f.next(), f.store, f.key);
+  const file = join(f.store, 'releases', (await stateAt(f.store)).current + '.json'), good = await readFile(file);
+  await writeFile(file, 'corrupted');
+  assert.equal((await fetch(origin)).status, 503);
+  await writeFile(file, good);
+  assert.equal((await fetch(origin)).status, 503, 'the recent failure is reused instead of verifying the store again');
+  await new Promise(resolve => setTimeout(resolve, 900));
+  assert.equal(await (await fetch(origin)).text(), '<h1>Second release</h1>');
+});
+
 test('static export verifies before writing and never replaces an existing directory', async t => {
   const { exportStatic } = await import('../src/export.mjs');
   const f = await fixture(t), output = join(f.root, 'static');

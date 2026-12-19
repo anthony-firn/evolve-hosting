@@ -11,8 +11,17 @@ const types = { html: 'text/html; charset=utf-8', js: 'text/javascript; charset=
 export function mirrorMetadata(active) {
   return { schema: 'evolve-hosting.mirror.v1', releaseId: active.id, fingerprint: active.fingerprint, manifest: active.manifest };
 }
-export async function serve({ store, key, host = '127.0.0.1', port = 4198 }) {
-  let active = await loadActive(store, key);
+export async function serve({ store, key, host = '127.0.0.1', port = 4198, retryMs = 5000 }) {
+  let active = await loadActive(store, key), reload = null;
+  // One verification per changed pointer, shared by concurrent requests. A failure is reused for retryMs so a
+  // broken store is not re-read and re-hashed on every request.
+  const current = async () => {
+    const state = await stateAt(store);
+    if (state?.current === active.id && state?.fingerprint === active.fingerprint) return;
+    const pointer = JSON.stringify(state);
+    if (reload?.pointer !== pointer || Date.now() - reload.at >= retryMs) reload = { pointer, at: Date.now(), result: loadActive(store, key) };
+    active = await reload.result;
+  };
   const server = createServer(async (req, res) => {
     const send = (status, bytes, type, extra = {}) => {
       res.writeHead(status, { ...securityHeaders, 'Content-Type': type, ...extra });
@@ -20,8 +29,7 @@ export async function serve({ store, key, host = '127.0.0.1', port = 4198 }) {
     };
     try {
       if (!['GET', 'HEAD'].includes(req.method)) return send(405, 'Method not allowed', 'text/plain', { Allow: 'GET, HEAD' });
-      const state = await stateAt(store);
-      if (state?.current !== active.id || state?.fingerprint !== active.fingerprint) active = await loadActive(store, key);
+      await current();
       let path;
       try { path = decodeURIComponent(new URL(req.url, 'http://localhost').pathname); } catch { return send(400, 'Invalid path', 'text/plain'); }
       if (path === '/.well-known/evolve-hosting.json') return send(200, JSON.stringify(mirrorMetadata(active)), 'application/json', { 'Access-Control-Allow-Origin': '*' });
