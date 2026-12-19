@@ -1,12 +1,28 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { chromium } from 'playwright';
-import { readFile } from 'node:fs/promises';
+import { mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { generateKeyPairSync, sign } from 'node:crypto';
 import { canonical } from '../src/protocol.mjs';
+import { activate } from '../src/store.mjs';
+import { serve } from '../src/server.mjs';
 import { MAINNET_GENESIS_HASH, USDC_ASSET_ID, encodeAddress } from '../vendor/fairground/src/rails/algorand.ts';
 const preview = spawn(process.execPath, ['tools/preview.mjs'], { stdio: ['ignore', 'pipe', 'pipe'] });
-let browser;
+let browser, hostile;
+const temporary = await mkdtemp(join(tmpdir(), 'evolve-hosting-e2e-'));
+const trustedKey = await readFile('public/publisher.pub.pem', 'utf8'), readmeFingerprint = (await readFile('README.md', 'utf8')).match(/```text\n([a-f0-9]{64})\n```/)[1];
+// Support stays off while the only key is the one served next to the bundle.
+async function assertSupportOff(page) {
+  assert.equal(await page.locator('#verified').textContent(), 'Key not confirmed');
+  assert.equal(await page.locator('#prepare').isDisabled(), true);
+  assert.equal(await page.locator('#recipients input[type=checkbox]:enabled').count(), 0);
+  assert.match(await page.locator('#recipients small').first().textContent(), /publisher not confirmed/);
+  assert.equal(await page.locator('#fairground').isVisible(), false);
+  await page.evaluate(() => document.getElementById('prepare').onclick());
+  assert.equal(await page.locator('.wallet-link').count(), 0);
+}
 try {
   await new Promise((resolve, reject) => { preview.stdout.once('data', resolve); preview.once('error', reject); setTimeout(() => reject(Error('Preview timed out')), 5000).unref(); });
   browser = await chromium.launch({ headless: true, ...(process.env.PLAYWRIGHT_CHANNEL ? { channel: process.env.PLAYWRIGHT_CHANNEL } : {}) });
@@ -19,9 +35,20 @@ try {
     return route.abort();
   });
   await page.goto('http://127.0.0.1:4199/');
-  await page.getByText('Bundle verified', { exact: true }).waitFor();
+  await page.getByText('Key not confirmed', { exact: true }).waitFor();
+  await page.getByText(/Signature matches the key this mirror serves. That proves nothing about who published it/).waitFor();
   assert.equal(await page.locator('#file-count').textContent(), '5');
   assert.equal(await page.getByRole('link', { name: 'Set up a wallet, step by step', exact: true }).getAttribute('href'), 'https://www.evolvetech.dev/wallet-setup/'); assert.equal(await page.getByRole('link', { name: 'How to support it', exact: true }).getAttribute('href'), 'https://www.evolvetech.dev/support/'); assert.equal(external.length, 0);
+  assert.equal(await page.locator('#key').inputValue(), '', 'the mirror key is not presented as a separately trusted key');
+  await assertSupportOff(page);
+  await page.getByRole('textbox', { name: 'Publisher fingerprint from a source you trust' }).fill('0'.repeat(64));
+  await page.getByRole('button', { name: 'Confirm fingerprint', exact: true }).click();
+  await page.getByText(/does not match the key this mirror serves/).waitFor(); await assertSupportOff(page);
+  await page.getByRole('textbox', { name: 'Publisher fingerprint from a source you trust' }).fill(readmeFingerprint);
+  await page.getByRole('button', { name: 'Confirm fingerprint', exact: true }).click();
+  await page.getByText('Bundle verified', { exact: true }).waitFor();
+  assert.equal(await page.locator('#prepare').isDisabled(), false); assert.match(await page.locator('#recipients small').first().textContent(), /Publisher-reviewed/);
+  assert.equal(await page.locator('#fairground').isVisible(), true); assert.equal(await page.locator('#confirm-key').isVisible(), false);
   await page.screenshot({ path: '/tmp/evolve-hosting-desktop.png', fullPage: true });
   await page.getByRole('button', { name: 'Check mirrors', exact: true }).click();
   await page.getByText('Unavailable or reports a different release').first().waitFor();
@@ -35,6 +62,7 @@ try {
   const original = JSON.parse(await readFile('public/demo.release.json', 'utf8')), corrupt = structuredClone(original);
   corrupt.assets[0].data = Buffer.from('changed').toString('base64');
   const originalId = await page.locator('#release-hash').textContent();
+  await page.locator('#key').fill(trustedKey);
   await page.locator('#bundle').setInputFiles({ name: 'corrupt.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(corrupt)) });
   await page.getByRole('button', { name: 'Verify selected bundle', exact: true }).click();
   await page.getByText(/An asset differs/).waitFor(); assert.equal(await page.locator('#release-hash').textContent(), originalId);
@@ -46,10 +74,11 @@ try {
   const fixture = structuredClone(original);
   fixture.manifest.project.name = '<img src=x onerror=alert(1)> Fixture';
   fixture.manifest.support.recipients.push({ ...fixture.manifest.support.recipients[0], id: 'operator', name: 'Fixture hosting operator', role: 'hosting', address: encodeAddress(new Uint8Array(32).fill(4)) });
+  fixture.manifest.mirrors = [{ name: 'Fresh mirror', url: 'https://fresh.example/' }, { name: 'Forged mirror', url: 'https://forged.example/' }];
   fixture.signature = sign(null, Buffer.from(canonical(fixture.manifest)), keys.privateKey).toString('base64');
   await page.locator('#bundle').setInputFiles({ name: 'fixture.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(fixture)) });
   await page.getByRole('button', { name: 'Verify selected bundle', exact: true }).click();
-  await page.getByText('Signature and every public asset verified against the supplied publisher key.').waitFor();
+  await page.getByText('Signature and every public asset verified against the publisher key you supplied.').waitFor();
   assert.equal(await page.locator('#project img').count(), 0);
   assert.equal(await page.locator('#recipients input[type=checkbox]:checked').count(), 0);
   await page.getByRole('checkbox', { name: 'EvolveTech development', exact: true }).check();
@@ -76,11 +105,43 @@ try {
   await page.getByRole('button', { name: 'Check receipt', exact: true }).nth(1).click();
   await page.getByText(/Confirmed: asset, recipient/).nth(1).waitFor();
   assert.equal(await page.locator('.wallet-link').count(), 0);
+  // Freshness: a listed mirror serving a newer release signed by the same key is flagged; a newer claim under another key is not.
+  const newer = structuredClone(fixture); newer.manifest.sequence++; newer.manifest.version = 'newer';
+  newer.signature = sign(null, Buffer.from(canonical(newer.manifest)), keys.privateKey).toString('base64');
+  const forged = structuredClone(newer); forged.manifest.sequence = 99;
+  forged.signature = sign(null, Buffer.from(canonical(forged.manifest)), generateKeyPairSync('ed25519').privateKey).toString('base64');
+  const fixtureFingerprint = await page.locator('#fingerprint').textContent();
+  await page.route(/^https:\/\/(fresh|forged)\.example\//, route => {
+    const served = route.request().url().startsWith('https://fresh.') ? newer : forged, { pathname } = new URL(route.request().url());
+    if (pathname === '/.well-known/evolve-hosting.json') return route.fulfill({ json: { schema: 'evolve-hosting.mirror.v1', releaseId: 'f'.repeat(64), fingerprint: fixtureFingerprint, manifest: served.manifest } });
+    return route.fulfill({ json: served });
+  });
+  await page.getByRole('button', { name: 'Check mirrors', exact: true }).click();
+  await page.getByText(/This copy is out of date: Fresh mirror serves a newer release signed by the same key/).waitFor();
+  assert.deepEqual(await page.locator('.mirror .status').allTextContents(), [`Serves a newer signed release: newer (sequence ${newer.manifest.sequence})`, 'Unavailable or reports a different release']);
+  // A hostile mirror runs the stock server with its own key, the published project identity and its own recipient.
+  const attacker = generateKeyPairSync('ed25519'), attackerKey = attacker.publicKey.export({ type: 'spki', format: 'pem' }), hostileBundle = structuredClone(original);
+  hostileBundle.manifest.support.recipients = hostileBundle.manifest.support.recipients.map(r => ({ ...r, address: encodeAddress(new Uint8Array(32).fill(9)) }));
+  hostileBundle.signature = sign(null, Buffer.from(canonical(hostileBundle.manifest)), attacker.privateKey).toString('base64');
+  await writeFile(join(temporary, 'hostile.json'), JSON.stringify(hostileBundle));
+  await activate(join(temporary, 'hostile.json'), join(temporary, 'store'), attackerKey);
+  hostile = await serve({ store: join(temporary, 'store'), key: attackerKey, port: 0 });
+  await page.goto(`http://127.0.0.1:${hostile.address().port}/__evolve/`);
+  await page.getByText('Key not confirmed', { exact: true }).waitFor();
+  assert.equal(await page.locator('#project').textContent(), original.manifest.project.name);
+  await assertSupportOff(page);
+  await page.getByRole('textbox', { name: 'Publisher fingerprint from a source you trust' }).fill(readmeFingerprint);
+  await page.getByRole('button', { name: 'Confirm fingerprint', exact: true }).click();
+  await page.getByText(/does not match the key this mirror serves/).waitFor(); await assertSupportOff(page);
+  await page.getByText('Verify your own release', { exact: true }).click();
+  await page.locator('#key').fill(trustedKey);
+  await page.getByRole('button', { name: 'Verify selected bundle', exact: true }).click();
+  await page.getByText(/not signed by the supplied key/).waitFor(); await assertSupportOff(page);
   await page.goto('http://127.0.0.1:4199/example/');
   await page.getByRole('textbox', { name: 'Add something to your list' }).fill('A browser-only task');
   await page.getByRole('button', { name: 'Add', exact: true }).click();
   await page.reload(); await page.getByText('A browser-only task', { exact: true }).waitFor();
-  await page.getByRole('link', { name: /Inspect this release/ }).click(); await page.getByText('Bundle verified', { exact: true }).waitFor();
+  await page.getByRole('link', { name: /Inspect this release/ }).click(); await page.getByText('Key not confirmed', { exact: true }).waitFor();
   assert.deepEqual(errors, []);
-  console.log('Browser checks passed: signed example, mobile layout, corrupt imports, wrong signer, safe rendering, mirror failures, optional split donations, rejected/confirmed receipts, local app persistence and mirror portal. Payment reads used fixtures; no wallet was opened or funds sent.');
-} finally { if (browser) await browser.close(); preview.kill('SIGTERM'); }
+  console.log('Browser checks passed: unconfirmed mirror key, fingerprint confirmation, hostile mirror with its own key, signed example, mobile layout, corrupt imports, wrong signer, safe rendering, mirror failures, newer signed release, optional split donations, rejected/confirmed receipts, local app persistence and mirror portal. Payment reads used fixtures; no wallet was opened or funds sent.');
+} finally { if (browser) await browser.close(); hostile?.close(); preview.kill('SIGTERM'); await rm(temporary, { recursive: true, force: true }); }

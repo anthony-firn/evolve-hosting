@@ -28,7 +28,7 @@ Obtain the trust key independently of an arbitrary mirror. For this published ex
 16cca6ccea13a6058327da453aa583a1145ba6e994be36859f7e0fd70ecbdcbc
 ```
 
-Downloading a bundle and its key from the same untrusted page is not independent verification. The browser verifier is a convenience on a trusted bootstrap; it does not make an untrusted origin safe.
+Downloading a bundle and its key from the same untrusted page is not independent verification. The browser verifier is a convenience on a trusted bootstrap; it does not make an untrusted origin safe. The browser panel says so: a key loaded from the same mirror as the bundle shows as "Key not confirmed", and support links stay off until you enter the fingerprint above or paste the key.
 
 ## Export to any static host
 
@@ -94,7 +94,7 @@ npm run test:e2e
 npm run drill
 ```
 
-Tests cover wrong signers, corrupted assets, path and size limits, private material, safe activation, concurrent writers, rollback/downgrade handling, exports, CLI JSON, mirror errors and payment matching. Playwright exercises desktop/mobile, browser verification, safe rendering, failed mirrors, split donation fixtures and the working browser-only app. No wallet opens and no payment is sent in tests. `npm run drill` starts **two separate Node CLI processes** with separate stores, stops one, verifies the other and records timings in [the drill report](docs/drill-report.json).
+Tests cover wrong signers, unconfirmed mirror keys, a hostile mirror with its own key and recipients, newer releases on other mirrors, corrupted assets, path and size limits, private material, safe activation, concurrent writers, rollback/downgrade handling, exports, CLI JSON, mirror errors and payment matching. Playwright exercises desktop/mobile, browser verification, safe rendering, failed mirrors, split donation fixtures and the working browser-only app. No wallet opens and no payment is sent in tests. `npm run drill` starts **two separate Node CLI processes** with separate stores, stops one, verifies the other and records timings in [the drill report](docs/drill-report.json).
 
 [Security and protocol](docs/security.md) | [Operations and cost record](docs/operations.md)
 

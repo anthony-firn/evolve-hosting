@@ -11,25 +11,30 @@ $('commands').textContent = commands;
 let active = null, candidate = null, verifyVersion = 0, planVersion = 0, used = new Set();
 const notice = (message, error = false) => { $('notice').textContent = message; $('notice').classList.toggle('error', error); };
 const message = (error) => error?.code ? error.message : 'Could not complete this operation. Check the input or connection and try again.';
+// A key fetched from the same mirror as the bundle proves only consistency. Support turns on once the key comes from elsewhere.
+const confirmed = (release) => release?.source !== 'mirror';
 function download(text, name, type) {
   const url = URL.createObjectURL(new Blob([text], { type })), link = el('a'); link.href = url; link.download = name; link.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
-async function verify(text, pem) {
+async function verify(text, pem, source) {
   const version = ++verifyVersion; $('verify').disabled = true;
   try {
     const release = await verifyBrowser(text, pem);
     if (version !== verifyVersion) return;
-    active = release; used = new Set(); planVersion++;
-    render(release); notice('Signature and every public asset verified against the supplied publisher key.');
+    release.source = source; active = release; used = new Set(); planVersion++;
+    render(release);
   } catch (error) { if (version === verifyVersion) notice(message(error) + (active ? ' The previous verified release remains displayed.' : ''), true); }
   finally { if (version === verifyVersion) $('verify').disabled = false; }
 }
 function render(release) {
-  const m = release.manifest;
+  const m = release.manifest, trusted = confirmed(release);
   $('version').textContent = m.version; $('file-count').textContent = m.files.length;
   $('size').textContent = bytes(m.files.reduce((n, f) => n + f.size, 0)); $('backend-count').textContent = m.backends.length;
   $('project').textContent = m.project.name; $('description').textContent = m.project.description;
-  $('release-hash').textContent = release.id; $('fingerprint').textContent = release.fingerprint; $('verified').textContent = 'Bundle verified';
+  $('release-hash').textContent = release.id; $('fingerprint').textContent = release.fingerprint;
+  $('verified').textContent = trusted ? 'Bundle verified' : 'Key not confirmed'; $('verified').classList.toggle('unconfirmed', !trusted); $('confirm-key').hidden = trusted;
+  notice(trusted ? (release.source === 'fingerprint' ? 'Fingerprint confirmed. Signature and every public asset verified against this publisher key.' : 'Signature and every public asset verified against the publisher key you supplied.')
+    : 'Signature matches the key this mirror serves. That proves nothing about who published it. Support links stay off until you confirm the publisher fingerprint or paste the publisher key from a source you trust.', !trusted);
   $('download').disabled = false; $('download-key').disabled = false; $('check-mirrors').disabled = false;
   $('assets').replaceChildren(...m.files.map((f) => { const item = el('li'); item.append(el('span', f.path), el('span', bytes(f.size))); item.title = f.sha256; return item; }));
   $('mirror-list').replaceChildren(...m.mirrors.map((mirror) => {
@@ -38,23 +43,28 @@ function render(release) {
   }));
   if (!m.mirrors.length) $('mirror-list').append(el('p', 'No public mirrors are listed. You can still download and serve this release.'));
   $('backend-description').textContent = m.backends.length ? m.backends.map(b => `${b.name}: ${b.purpose} (${b.url})`).join(' | ') : 'This application has no declared backend. Its public files are sufficient to run it. Browser-local data belongs to each origin.';
-  $('fairground').href = m.support.fairgroundURL;
+  $('fairground').href = m.support.fairgroundURL; $('fairground').hidden = !trusted;
   $('recipients').replaceChildren(...m.support.recipients.map((r) => {
-    const row = el('div', undefined, 'recipient'), label = el('label'), checkbox = el('input'); checkbox.type = 'checkbox'; checkbox.dataset.id = r.id;
+    const row = el('div', undefined, 'recipient'), label = el('label'), checkbox = el('input'); checkbox.type = 'checkbox'; checkbox.dataset.id = r.id; checkbox.disabled = !trusted;
     label.append(checkbox, document.createTextNode(r.name));
-    const input = el('input'); input.type = 'text'; input.inputMode = 'decimal'; input.value = '5.00'; input.setAttribute('aria-label', `USDC amount for ${r.name}`); input.dataset.amount = r.id;
-    row.append(label, el('p', r.address, 'address'), el('small', `${r.role} | Publisher-reviewed | ${new URL(r.origin).hostname}`), input);
+    const input = el('input'); input.type = 'text'; input.inputMode = 'decimal'; input.value = '5.00'; input.setAttribute('aria-label', `USDC amount for ${r.name}`); input.dataset.amount = r.id; input.disabled = !trusted;
+    row.append(label, el('p', r.address, 'address'), el('small', `${r.role} | ${trusted ? 'Publisher-reviewed' : 'Listed by this release; publisher not confirmed'} | ${new URL(r.origin).hostname}`), input);
     for (const control of [input, checkbox]) control.addEventListener('input', invalidatePayments);
     return row;
   }));
-  $('operators').textContent = m.support.recipients.some(r => r.role === 'hosting') ? 'Hosting recipients are reviewed by this publisher. There are no traffic-based rewards.' : 'No community hosting recipients are listed yet. You can run a mirror without donating.';
-  $('prepare').disabled = !m.support.recipients.length;
+  $('operators').textContent = !trusted ? 'Support is off: this key came from the mirror being checked.' : m.support.recipients.some(r => r.role === 'hosting') ? 'Hosting recipients are reviewed by this publisher. There are no traffic-based rewards.' : 'No community hosting recipients are listed yet. You can run a mirror without donating.';
+  $('prepare').disabled = !trusted || !m.support.recipients.length;
   invalidatePayments();
 }
 function invalidatePayments() { planVersion++; $('payments').replaceChildren(); $('payment-status').textContent = ''; }
 $('verify').onclick = async () => {
   if (!candidate) return notice('Choose a release bundle before verifying.', true);
-  await verify(candidate, $('key').value);
+  await verify(candidate, $('key').value, 'pasted');
+};
+$('confirm-fingerprint').onclick = () => {
+  const release = active, typed = $('trusted-fingerprint').value.replace(/[\s:]/g, '').toLowerCase(); if (!release) return;
+  if (typed !== release.fingerprint) return notice(/^[a-f0-9]{64}$/.test(typed) ? 'That fingerprint does not match the key this mirror serves. Do not send support through this copy.' : 'Paste the 64-character SHA-256 fingerprint.', true);
+  release.source = 'fingerprint'; render(release);
 };
 $('bundle').onchange = async (event) => {
   candidate = null;
@@ -67,21 +77,31 @@ $('download-key').onclick = () => active && download(active.pem, 'publisher.pub.
 $('copy').onclick = async () => { try { await navigator.clipboard.writeText(commands); $('copy').textContent = 'Copied'; } catch { $('copy').textContent = 'Select and copy the commands above'; } };
 $('check-mirrors').onclick = async () => {
   const release = active; if (!release) return;
-  $('check-mirrors').disabled = true;
+  $('check-mirrors').disabled = true; let newest = null;
   try {
     await Promise.all(release.manifest.mirrors.map(async (mirror, i) => {
       const row = $('mirror-list').children[i], state = row.querySelector('.status');
       state.textContent = 'Checking...';
       try {
         const result = JSON.parse(await boundedText(new URL('.well-known/evolve-hosting.json', mirror.url), 256_000));
-        if (result.schema !== 'evolve-hosting.mirror.v1' || result.releaseId !== release.id || result.fingerprint !== release.fingerprint) throw Error();
+        if (result.schema !== 'evolve-hosting.mirror.v1' || result.fingerprint !== release.fingerprint) throw Error();
+        if (result.releaseId !== release.id && result.manifest?.sequence > release.manifest.sequence) {
+          // Freshness: a claimed newer release counts only if this same key signed it for this project.
+          const newer = await verifyBrowser(await boundedText(new URL('__evolve/release.json', mirror.url)), release.pem);
+          if (newer.manifest.project.id !== release.manifest.project.id || newer.manifest.sequence <= release.manifest.sequence) throw Error();
+          state.textContent = `Serves a newer signed release: ${newer.manifest.version} (sequence ${newer.manifest.sequence})`; state.classList.add('error');
+          if (!newest || newer.manifest.sequence > newest.sequence) newest = { sequence: newer.manifest.sequence, name: mirror.name };
+          return;
+        }
+        if (result.releaseId !== release.id) throw Error();
         state.textContent = 'Reports this release'; state.classList.remove('error');
       } catch { state.textContent = 'Unavailable or reports a different release'; state.classList.add('error'); }
     }));
+    if (newest && release === active) notice(`This copy is out of date: ${newest.name} serves a newer release signed by the same key (sequence ${newest.sequence}). Use that release and check its recipients before sending support.`, true);
   } finally { $('check-mirrors').disabled = false; }
 };
 $('prepare').onclick = async () => {
-  if (!active) return;
+  if (!active || !confirmed(active)) return;
   const release = active, current = ++planVersion, amounts = {};
   $('prepare').disabled = true; $('payments').replaceChildren(); $('payment-status').textContent = 'Checking the selected recipients on Algorand mainnet...';
   try {
@@ -121,7 +141,7 @@ async function start() {
       boundedText(new URL(inPortal ? '__evolve/release.json' : 'demo.release.json', root)),
       boundedText(new URL(inPortal ? '__evolve/publisher.pub.pem' : 'publisher.pub.pem', root), 16_000),
     ]);
-    $('key').value = key; candidate = bundle; await verify(bundle, key);
+    candidate = bundle; await verify(bundle, key, 'mirror');
   } catch (error) { notice('Could not load the example. You can still import a release and public key below.', true); }
 }
 start();
