@@ -6,6 +6,8 @@ Publish a signed static application, run independent mirrors, and support its de
 
 [Open the workspace](https://www.evolvetech.dev/play/evolve-hosting/) | [Try Commons Board](https://www.evolvetech.dev/play/evolve-hosting/example/) | [Project notes](https://www.evolvetech.dev/projects/evolve-hosting/)
 
+[![The live workspace: a publisher signs a release that runs on your machine, community mirrors or a static host](docs/live-page.png)](https://www.evolvetech.dev/play/evolve-hosting/)
+
 **Early release.** The CLI, browser verifier, static export, mirror server, rollback and external-wallet support flow work. The two published example copies use EvolveTech's existing Netlify and Bunny providers. Community operators are welcome; none are claimed to be participating yet. The recorded recovery drill uses two independent local Node processes, not a global hosting network.
 
 ## Run a mirror
