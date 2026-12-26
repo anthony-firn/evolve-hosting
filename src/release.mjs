@@ -114,7 +114,12 @@ export async function signingKey(path) {
   }
   if (encrypted) {
     let secret = null;
-    try { secret = await passphrase(); key = createPrivateKey({ key: pem, format: 'pem', passphrase: secret }); }
+    try {
+      secret = await passphrase();
+      // A key encrypted with an empty passphrase opens for anyone who can read the file, yet it would skip the mode check.
+      requireThat(secret.length > 0, 'E_KEY_LOCKED', 'The passphrase is empty. A key encrypted with an empty passphrase is as open as an unencrypted one; encrypt it again with a real passphrase (see "Signing key" in docs/security.md).');
+      key = createPrivateKey({ key: pem, format: 'pem', passphrase: secret });
+    }
     catch (error) { throw error instanceof HostingError ? error : new HostingError('E_KEY', 'Could not decrypt the signing key. Check the passphrase.'); }
     finally { secret?.fill(0); pem.fill(0); }
   } else pem.fill(0);

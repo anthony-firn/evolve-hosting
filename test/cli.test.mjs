@@ -180,6 +180,21 @@ test('an encrypted signing key takes its passphrase from an inherited descriptor
   await assert.rejects(readFile(join(f.root, 'readable.json')), { code: 'ENOENT' });
 });
 
+test('an empty passphrase is refused from every source, so a key encrypted with one is not used as a protected key', async t => {
+  // Such a key parses as encrypted, which skips the mode check, but anyone who can read the file can open it.
+  const f = await fixture(t), emptyKey = join(f.root, 'empty-passphrase.key.pem'), emptyFile = join(f.root, 'empty-passphrase.txt');
+  await writeFile(emptyKey, createPrivateKey(await readFile(f.keyPath)).export({ type: 'pkcs8', format: 'pem', cipher: 'aes-256-cbc', passphrase: '' }), { mode: 0o644 });
+  await writeFile(emptyFile, '\n', { mode: 0o600 });
+  const { EVOLVE_HOSTING_KEY_PASSPHRASE, EVOLVE_HOSTING_KEY_PASSPHRASE_FD, ...clean } = process.env;
+  const fd = openSync(emptyFile, 'r'); t.after(() => { try { closeSync(fd); } catch {} });
+  for (const [source, env, options] of [['env', { EVOLVE_HOSTING_KEY_PASSPHRASE: '' }, {}], ['fd', { EVOLVE_HOSTING_KEY_PASSPHRASE_FD: '3' }, { stdio: ['ignore', 'pipe', 'pipe', fd] }]]) {
+    const result = cli(['pack', '--config', f.configPath, '--key', emptyKey, '--out', join(f.root, `${source}.json`)], { env: { ...clean, ...env }, ...options });
+    assert.equal(result.status, 1, `${source}: ${result.stdout}`); assert.equal(result.parsed.error.code, 'E_KEY_LOCKED', source);
+    assert.match(result.parsed.error.message, /passphrase is empty/, source);
+    await assert.rejects(readFile(join(f.root, `${source}.json`)), { code: 'ENOENT' });
+  }
+});
+
 test('the passphrase descriptor must be an inherited pipe, file or socket: never stdin, stdout, stderr or one of Node\'s own', async t => {
   const f = await fixture(t), passphrase = 'throwaway test passphrase', encrypted = join(f.root, 'encrypted.key.pem');
   await writeFile(encrypted, createPrivateKey(await readFile(f.keyPath)).export({ type: 'pkcs8', format: 'pem', cipher: 'aes-256-cbc', passphrase }), { mode: 0o600 });
