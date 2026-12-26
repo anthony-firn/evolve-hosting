@@ -53,6 +53,16 @@ test('signed manifests still enforce paths, sizes, counts and strict schemas', a
   }
 });
 
+test('timestamps must name a real instant in exactly the form toISOString writes, the same in every engine', async t => {
+  const f = await fixture(t), v2 = { ...structuredClone(f.release.manifest), schema: 'evolve-hosting.release.v2', expiresAt: '2099-01-01T00:00:00.000Z' };
+  assert.equal(validateManifest(structuredClone(v2)).expiresAt, '2099-01-01T00:00:00.000Z');
+  // V8 rolls these over to another day; other engines refuse them.
+  for (const [field, value] of [['createdAt', '2026-02-30T00:00:00.000Z'], ['createdAt', '2026-06-31T12:00:00.000Z'], ['createdAt', '2026-12-31T24:00:00.000Z'],
+    ['expiresAt', '2099-02-30T00:00:00.000Z'], ['expiresAt', '2099-12-31T24:00:00.000Z'], ['expiresAt', '2099-12-31T23:59:60.000Z']]) {
+    assert.throws(() => validateManifest({ ...structuredClone(v2), [field]: value }), { code: 'E_SCHEMA' }, `${field} ${value}`);
+  }
+});
+
 test('packing refuses symlinks, hidden files and private key material', async t => {
   const f = await fixture(t);
   await symlink(f.keyPath, join(f.root, 'app/leak.txt'));
