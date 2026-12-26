@@ -1,6 +1,7 @@
 import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, sign, verify } from 'node:crypto';
 import { readFile, lstat, realpath, writeFile, mkdir, unlink } from 'node:fs/promises';
-import { closeSync, fstatSync, readdirSync, readlinkSync, readSync } from 'node:fs';
+import { closeSync, fstatSync, readdirSync, readFileSync, readlinkSync, readSync } from 'node:fs';
+import { Socket } from 'node:net';
 import { resolve, dirname, join } from 'node:path';
 import { canonical, HostingError, LIMITS, parseEnvelope, requireThat, safePath, validateManifest } from './protocol.mjs';
 import { isAlgorandAddress } from '../vendor/fairground/src/rails/algorand.ts';
@@ -62,12 +63,48 @@ function prompt(question) {
     process.stderr.write(question); input.setRawMode(true); input.resume(); input.on('data', onData);
   });
 }
-// Linux: a pipe whose other end is also open in this process never reaches end of file, so reading it would hang. Node's
-// own internal pipes look like this when the named descriptor was never inherited.
-function ownPipe(fd) {
-  const target = (n) => { try { return readlinkSync(`/proc/self/fd/${n}`); } catch { return null; } };
-  const pipe = target(fd);
-  return !!pipe?.startsWith('pipe:') && readdirSync('/proc/self/fd').some((n) => Number(n) !== fd && target(n) === pipe);
+// A pipe never reaches end of file while its write end is open in this process, and Node holds both ends of its own
+// internal pipes. So a pipe is refused unless this descriptor is read-only and no descriptor here can write to the pipe.
+// A second read end, as in 3<&0 when stdin is a pipe, is fine. This needs Linux's /proc; where it cannot be read, the
+// pipe is refused.
+function unsafePipe(fd) {
+  // The access mode in /proc/self/fdinfo/N: 0 read-only, 1 write-only, 2 read-write.
+  const access = (n) => Number.parseInt(/^flags:\s+([0-7]+)$/m.exec(readFileSync(`/proc/self/fdinfo/${n}`, 'utf8'))[1], 8) & 3;
+  // A descriptor that closes while the list is checked, such as the listing's own, is skipped.
+  const gone = (error) => { if (error?.code !== 'ENOENT') throw error; return false; };
+  try {
+    const pipe = readlinkSync(`/proc/self/fd/${fd}`);
+    if (access(fd) !== 0) return true;
+    return readdirSync('/proc/self/fd').map(Number).some((n) => { try { return n !== fd && readlinkSync(`/proc/self/fd/${n}`) === pipe && access(n) !== 0; } catch (error) { return gone(error); } });
+  } catch { throw new HostingError('E_KEY_LOCKED', `Could not check file descriptor ${fd} through /proc/self/fd, so it was not read. Pass the passphrase in a regular file (for example 3<passphrase-file), in ${PASSPHRASE} or at the prompt.`); }
+}
+const READ_TIMEOUT_MS = 30_000;
+// Reads up to 1025 bytes (one more than allowed, to detect an overlong passphrase), then closes the descriptor. A pipe or
+// socket is read without blocking, so a writer that never closes its end cannot hang the command. The buffer is cleared
+// on every failure.
+async function readDescriptor(n, info) {
+  const buffer = Buffer.alloc(1025); let length = 0;
+  const fail = (message) => { buffer.fill(0); return new HostingError('E_KEY_LOCKED', message); };
+  const unreadable = `Could not read the passphrase from file descriptor ${n}.`;
+  if (info.isFile()) {
+    let read;
+    try { while (length < buffer.length && (read = readSync(n, buffer, length, buffer.length - length, null)) > 0) length += read; }
+    catch { throw fail(unreadable); }
+    try { closeSync(n); } catch { throw fail(`Could not close file descriptor ${n} after reading the passphrase.`); }
+    return { buffer, length };
+  }
+  await new Promise((resolve, reject) => {
+    let socket = null, timer = null, done = false;
+    const finish = (message) => { if (done) return; done = true; clearTimeout(timer); socket?.destroy(); message ? reject(fail(message)) : resolve(); };
+    try { socket = new Socket({ fd: n, readable: true, writable: false }); } catch { return finish(unreadable); }
+    timer = setTimeout(() => finish(`File descriptor ${n} did not reach end of input within ${READ_TIMEOUT_MS / 1000} seconds. Close the writing end after writing the passphrase.`), READ_TIMEOUT_MS);
+    socket.on('data', (chunk) => {
+      const count = Math.min(chunk.length, buffer.length - length); chunk.copy(buffer, length, 0, count); length += count; chunk.fill(0);
+      if (length === buffer.length) finish();
+    });
+    socket.once('end', () => finish()); socket.once('error', () => finish(unreadable));
+  });
+  return { buffer, length };
 }
 // Never a command-line argument: an inherited file descriptor named in EVOLVE_HOSTING_KEY_PASSPHRASE_FD, then
 // EVOLVE_HOSTING_KEY_PASSPHRASE (set for this process only, for example by a secrets tool), then a terminal prompt.
@@ -79,11 +116,8 @@ async function passphrase() {
     requireThat(/^\d{1,4}$/.test(fd) && n > 2, 'E_KEY_LOCKED', `${PASSPHRASE_FD} must name an inherited file descriptor other than stdin, stdout or stderr (3 or higher).`);
     // A number that was not inherited may be one of Node's own descriptors (event queue, internal pipe). Never read or close those.
     let info = null; try { info = fstatSync(n); } catch {}
-    requireThat(info && (info.isFIFO() || info.isFile() || info.isSocket()) && !ownPipe(n), 'E_KEY_LOCKED', `File descriptor ${n} is not an inherited pipe, file or socket. Open it for this command (for example 3<passphrase-file) before naming it in ${PASSPHRASE_FD}.`);
-    const buffer = Buffer.alloc(1025); let length = 0, read;
-    try { while (length < buffer.length && (read = readSync(n, buffer, length, buffer.length - length, null)) > 0) length += read; }
-    catch { buffer.fill(0); throw new HostingError('E_KEY_LOCKED', `Could not read the passphrase from file descriptor ${n}.`); }
-    closeSync(n);
+    requireThat(info && (info.isFIFO() || info.isFile() || info.isSocket()) && !(info.isFIFO() && unsafePipe(n)), 'E_KEY_LOCKED', `File descriptor ${n} is not an inherited pipe, file or socket. Open it for this command (for example 3<passphrase-file) before naming it in ${PASSPHRASE_FD}.`);
+    const read = await readDescriptor(n, info), buffer = read.buffer; let length = read.length;
     if (length === buffer.length) { buffer.fill(0); throw new HostingError('E_KEY_LOCKED', 'The passphrase is longer than 1024 bytes.'); }
     if (buffer[length - 1] === 0x0a) length -= buffer[length - 2] === 0x0d ? 2 : 1;
     return buffer.subarray(0, length);

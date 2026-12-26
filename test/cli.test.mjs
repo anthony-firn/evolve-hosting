@@ -217,6 +217,35 @@ test('the passphrase descriptor must be an inherited pipe, file or socket: never
   assert.equal(code, 0, stdout); assert.equal(JSON.parse(stdout).fingerprint, f.release.fingerprint);
 });
 
+async function encryptedFixture(t) {
+  const f = await fixture(t), passphrase = 'throwaway test passphrase', encrypted = join(f.root, 'encrypted.key.pem');
+  await writeFile(encrypted, createPrivateKey(await readFile(f.keyPath)).export({ type: 'pkcs8', format: 'pem', cipher: 'aes-256-cbc', passphrase }), { mode: 0o600 });
+  const { EVOLVE_HOSTING_KEY_PASSPHRASE, EVOLVE_HOSTING_KEY_PASSPHRASE_FD, ...clean } = process.env;
+  return { f, passphrase, clean, args: (out) => [cliPath, 'pack', '--config', f.configPath, '--key', encrypted, '--out', join(f.root, out), '--json'] };
+}
+
+test('a pipe passed as 3<&0 is read: a second read end of an inherited pipe is not one of Node\'s own', async t => {
+  const { f, passphrase, clean, args } = await encryptedFixture(t);
+  // stdin is a pipe from printf and descriptor 3 is a second read end of it. The pipe's write end is in printf, not here.
+  const dup = spawnSync('sh', ['-c', 'printf "%s\\n" "$TEST_PASSPHRASE" | "$0" "$@" 3<&0', process.execPath, ...args('dup.json')],
+    { encoding: 'utf8', env: { ...clean, TEST_PASSPHRASE: passphrase, EVOLVE_HOSTING_KEY_PASSPHRASE_FD: '3' }, timeout: 20_000 });
+  assert.equal(dup.status, 0, dup.stdout); assert.equal(JSON.parse(dup.stdout).fingerprint, f.release.fingerprint);
+});
+
+test('a passphrase descriptor whose writer never closes it times out after 30 seconds instead of hanging', async t => {
+  const { f, clean, args } = await encryptedFixture(t);
+  // The writer sends part of a passphrase and keeps its end open.
+  const started = Date.now(), child = spawn(process.execPath, args('stalled.json'), { env: { ...clean, EVOLVE_HOSTING_KEY_PASSPHRASE_FD: '3' }, stdio: ['ignore', 'pipe', 'pipe', 'pipe'] });
+  const kill = setTimeout(() => child.kill('SIGKILL'), 45_000); t.after(() => { clearTimeout(kill); child.kill('SIGKILL'); child.stdio[3].destroy(); });
+  let stdout = ''; child.stdout.on('data', (data) => { stdout += data; }); child.stdio[3].write('throwaway');
+  const [code, signal] = await once(child, 'close');
+  assert.equal(signal, null, 'the command must exit on its own'); assert.equal(code, 1, stdout);
+  const { error } = JSON.parse(stdout);
+  assert.equal(error.code, 'E_KEY_LOCKED'); assert.match(error.message, /did not reach end of input within 30 seconds/);
+  assert.ok(Date.now() - started >= 29_000, 'the timeout is not shorter than documented');
+  await assert.rejects(readFile(join(f.root, 'stalled.json')), { code: 'ENOENT' });
+});
+
 test('a signing key is treated as encrypted only if it parses as encrypted, and its file holds exactly one PEM block', async t => {
   const f = await fixture(t), passphrase = 'throwaway test passphrase', plain = await readFile(f.keyPath, 'utf8');
   const encrypted = createPrivateKey(plain).export({ type: 'pkcs8', format: 'pem', cipher: 'aes-256-cbc', passphrase });
