@@ -14,7 +14,9 @@ const notice = (message, state = false) => { $('notice').textContent = message; 
 const message = (error) => error?.code ? error.message : 'Could not complete this operation. Check the input or connection and try again.';
 // A key fetched from the same mirror as the bundle proves only consistency. Support turns on once the key comes from elsewhere.
 const confirmed = (release) => release?.source === 'pasted' || release?.source === 'fingerprint';
-// An expired release may be an old copy that a mirror kept serving, with old recipients, so support stays off.
+// An expired release may be an old copy that a mirror kept serving, with old recipients, so support stays off. A v1 release
+// never expires, so on a first visit an old copy looks current: support stays on for it, under a warning, unless the panel
+// is deployed with the require-expiry policy, which refuses v1 releases altogether. The published example is v1.
 const supportable = (release) => confirmed(release) && !expired(release.manifest);
 // Set by whoever deploys this panel: <meta name="evolve-hosting-require-expiry" content="true"> refuses releases with no
 // expiry date (schema v1), which never stop verifying, and expired ones.
@@ -72,7 +74,7 @@ function render(release) {
   }));
   if (!m.mirrors.length) $('mirror-list').append(el('p', 'No public mirrors are listed. You can still download and serve this release.'));
   $('backend-description').textContent = m.backends.length ? m.backends.map(b => `${b.name}: ${b.purpose} (${b.url})`).join(' | ') : 'This application has no declared backend. Its public files are sufficient to run it. Browser-local data belongs to each origin.';
-  $('fairground').href = m.support.fairgroundURL; $('fairground').hidden = !support;
+  $('fairground').href = m.support.fairgroundURL; $('fairground').hidden = !support; $('support-warning').hidden = !support || !!m.expiresAt;
   $('recipients').replaceChildren(...m.support.recipients.map((r) => {
     const row = el('div', undefined, 'recipient'), label = el('label'), checkbox = el('input'); checkbox.type = 'checkbox'; checkbox.dataset.id = r.id; checkbox.disabled = !support;
     label.append(checkbox, document.createTextNode(r.name));

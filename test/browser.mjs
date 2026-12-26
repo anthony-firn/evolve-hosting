@@ -23,7 +23,7 @@ async function assertSupportOff(page) {
   assert.equal(await page.locator('#prepare').isDisabled(), true);
   assert.equal(await page.locator('#recipients input[type=checkbox]:enabled').count(), 0);
   assert.match(await page.locator('#recipients small').first().textContent(), /publisher not confirmed/);
-  assert.equal(await page.locator('#fairground').isVisible(), false);
+  assert.equal(await page.locator('#fairground').isVisible(), false); assert.equal(await page.locator('#support-warning').isVisible(), false);
   await page.evaluate(() => document.getElementById('prepare').onclick());
   assert.equal(await page.locator('.wallet-link').count(), 0);
 }
@@ -67,6 +67,9 @@ try {
   assert.equal(publisherKeyDownload.suggestedFilename(), 'publisher.pub.pem');
   assert.equal(await page.locator('#prepare').isDisabled(), false); assert.match(await page.locator('#recipients small').first().textContent(), /Publisher-reviewed/);
   assert.equal(await page.locator('#fairground').isVisible(), true); assert.equal(await page.locator('#confirm-key').isVisible(), false);
+  // Support stays on for the v1 example, under a warning that an old v1 copy may list recipients the publisher has replaced.
+  assert.equal(await page.locator('#support-warning').isVisible(), true);
+  assert.match(await page.locator('#support-warning').textContent(), /no expiry date \(schema v1\)\. A mirror can keep serving an old v1 copy whose recipients the publisher has since replaced/);
   await page.screenshot({ path: '/tmp/evolve-hosting-desktop.png', fullPage: true });
   await page.getByRole('button', { name: 'Check mirrors', exact: true }).click();
   await page.getByText('Unavailable or reports a different release').first().waitFor();
@@ -98,6 +101,7 @@ try {
   await page.getByText(/This release expired at 2020-04-01T00:00:00\.000Z/).waitFor();
   assert.equal(await page.locator('#verified').textContent(), 'Release expired'); assert.equal(await page.locator('#prepare').isDisabled(), true);
   assert.equal(await page.locator('#recipients input[type=checkbox]:enabled').count(), 0); assert.equal(await page.locator('#fairground').isVisible(), false);
+  assert.equal(await page.locator('#support-warning').isVisible(), false, 'support is off, so there is nothing to warn about');
   const fixture = structuredClone(original);
   fixture.manifest.project.name = '<img src=x onerror=alert(1)> Fixture';
   fixture.manifest.support.recipients.push({ ...fixture.manifest.support.recipients[0], id: 'operator', name: 'Fixture hosting operator', role: 'hosting', address: encodeAddress(new Uint8Array(32).fill(4)) });
@@ -106,7 +110,7 @@ try {
   await page.locator('#bundle').setInputFiles({ name: 'fixture.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(fixture)) });
   await page.getByRole('button', { name: 'Verify selected bundle', exact: true }).click();
   await page.getByText('Signature and every public asset verified against the publisher key you supplied.').waitFor();
-  assert.equal(await page.locator('#verified').textContent(), 'Verified, no expiry date');
+  assert.equal(await page.locator('#verified').textContent(), 'Verified, no expiry date'); assert.equal(await page.locator('#support-warning').isVisible(), true);
   assert.equal(await page.locator('#project img').count(), 0);
   assert.equal(await page.locator('#recipients input[type=checkbox]:checked').count(), 0);
   await page.getByRole('checkbox', { name: 'EvolveTech development', exact: true }).check();
@@ -228,6 +232,7 @@ try {
   await strict.locator('#bundle').setInputFiles({ name: 'current.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(current)) });
   await strict.getByRole('button', { name: 'Verify selected bundle', exact: true }).click();
   await strict.getByText('Bundle verified', { exact: true }).waitFor(); await strict.getByText(/It expires at 2099-01-01T00:00:00\.000Z\./).waitFor();
+  assert.equal(await strict.locator('#prepare').isDisabled(), false); assert.equal(await strict.locator('#support-warning').isVisible(), false, 'no v1 warning for a current v2 release');
   await strict.locator('#bundle').setInputFiles({ name: 'expired.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(stale)) });
   await strict.getByRole('button', { name: 'Verify selected bundle', exact: true }).click();
   await strict.getByText(/This release expired at 2020-04-01T00:00:00\.000Z\. A mirror may be serving an out-of-date copy; get the current release from the publisher\. The previous verified release remains displayed\./).waitFor();
@@ -239,5 +244,5 @@ try {
   await page.reload(); await page.getByText('A browser-only task', { exact: true }).waitFor();
   await page.getByRole('link', { name: /Inspect this release/ }).click(); await page.getByText('Key not confirmed', { exact: true }).waitFor();
   assert.deepEqual(errors, []);
-  console.log('Browser checks passed: unconfirmed mirror key, its labels and download name, fingerprint copied from the page refused, fingerprint confirmation, hostile mirror with its own key, signed example, v1 labelled as having no expiry date, mobile layout, corrupt imports, wrong signer, expired release, safe rendering, mirror failures, newer signed release, older release refused after a newer one (import, reload and stock mirror), remembered sequence forgotten on request, forged or malformed remembered values, require-expiry policy, optional split donations, rejected/confirmed receipts, local app persistence and mirror portal. Payment reads used fixtures; no wallet was opened or funds sent.');
+  console.log('Browser checks passed: unconfirmed mirror key, its labels and download name, fingerprint copied from the page refused, fingerprint confirmation, hostile mirror with its own key, signed example, v1 labelled as having no expiry date and its support shown under a warning, mobile layout, corrupt imports, wrong signer, expired release, safe rendering, mirror failures, newer signed release, older release refused after a newer one (import, reload and stock mirror), remembered sequence forgotten on request, forged or malformed remembered values, require-expiry policy, optional split donations, rejected/confirmed receipts, local app persistence and mirror portal. Payment reads used fixtures; no wallet was opened or funds sent.');
 } finally { if (browser) await browser.close(); hostile?.close(); staleMirror?.close(); preview.kill('SIGTERM'); await rm(temporary, { recursive: true, force: true }); }
