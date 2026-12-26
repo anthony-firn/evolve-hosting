@@ -95,18 +95,29 @@ async function passphrase() {
   requireThat(process.stdin.isTTY, 'E_KEY_LOCKED', `The signing key is encrypted. Run in a terminal to type its passphrase, or supply it through ${PASSPHRASE_FD} or ${PASSPHRASE}. A passphrase is never accepted as an argument.`);
   return prompt('Signing key passphrase: ');
 }
-/** Loads the Ed25519 signing key. An encrypted PKCS#8 PEM is decrypted in memory only. A plaintext key that other users can access is refused. */
+/** Loads the Ed25519 signing key from a file holding exactly one PEM block. Whether it is encrypted is decided by parsing it,
+ * not by its label. An encrypted PKCS#8 key is decrypted in memory only. A plaintext key that other users can access is refused. */
 export async function signingKey(path) {
-  const pem = await readBounded(path, 16_000), encrypted = pem.includes('-----BEGIN ENCRYPTED PRIVATE KEY-----');
+  const pem = await readBounded(path, 16_000);
+  const count = (marker) => { let n = 0; for (let i = pem.indexOf(marker); i !== -1; i = pem.indexOf(marker, i + 1)) n++; return n; };
+  if (count('-----BEGIN ') !== 1 || count('-----END ') !== 1) { pem.fill(0); throw new HostingError('E_KEY', 'The signing key file must hold exactly one PEM block.'); }
+  let key = null;
+  try { key = createPrivateKey(pem); }
+  catch (error) {
+    // An encrypted key read without a passphrase: ERR_MISSING_PASSPHRASE, or an interrupted read with OpenSSL 3.
+    if (!['ERR_MISSING_PASSPHRASE', 'ERR_OSSL_CRYPTO_INTERRUPTED_OR_CANCELLED'].includes(error?.code)) { pem.fill(0); throw new HostingError('E_KEY', 'Could not read signing key.'); }
+  }
+  const encrypted = key === null;
   if (!encrypted && process.platform !== 'win32') {
     const mode = (await lstat(path)).mode & 0o777;
     if (mode & 0o077) { pem.fill(0); throw new HostingError('E_KEY_MODE', `Refusing an unencrypted signing key that other users can access (mode ${mode.toString(8).padStart(4, '0')}). Run chmod 600 on it, or better, encrypt it (see "Signing key" in docs/security.md).`); }
   }
-  const secret = encrypted ? await passphrase() : null;
-  let key;
-  try { key = createPrivateKey(secret ? { key: pem, format: 'pem', passphrase: secret } : pem); }
-  catch { throw new HostingError('E_KEY', encrypted ? 'Could not decrypt the signing key. Check the passphrase.' : 'Could not read signing key.'); }
-  finally { secret?.fill(0); pem.fill(0); }
+  if (encrypted) {
+    let secret = null;
+    try { secret = await passphrase(); key = createPrivateKey({ key: pem, format: 'pem', passphrase: secret }); }
+    catch (error) { throw error instanceof HostingError ? error : new HostingError('E_KEY', 'Could not decrypt the signing key. Check the passphrase.'); }
+    finally { secret?.fill(0); pem.fill(0); }
+  } else pem.fill(0);
   requireThat(key.asymmetricKeyType === 'ed25519', 'E_KEY', 'An Ed25519 signing key is required.');
   return { key, encrypted };
 }

@@ -201,3 +201,24 @@ test('the passphrase descriptor must be an inherited pipe, file or socket: never
   const [code] = await once(child, 'close');
   assert.equal(code, 0, stdout); assert.equal(JSON.parse(stdout).fingerprint, f.release.fingerprint);
 });
+
+test('a signing key is treated as encrypted only if it parses as encrypted, and its file holds exactly one PEM block', async t => {
+  const f = await fixture(t), passphrase = 'throwaway test passphrase', plain = await readFile(f.keyPath, 'utf8');
+  const encrypted = createPrivateKey(plain).export({ type: 'pkcs8', format: 'pem', cipher: 'aes-256-cbc', passphrase });
+  const { EVOLVE_HOSTING_KEY_PASSPHRASE, EVOLVE_HOSTING_KEY_PASSPHRASE_FD, ...clean } = process.env;
+  const packWith = async (name, content) => {
+    const path = join(f.root, name); await writeFile(path, content); await chmod(path, 0o644);
+    return cli(['pack', '--config', f.configPath, '--key', path, '--out', join(f.root, name + '.json')], { env: { ...clean, EVOLVE_HOSTING_KEY_PASSPHRASE: passphrase } });
+  };
+  // A plaintext key that only carries the ENCRYPTED label, readable by other users. The label used to skip the mode check.
+  const relabelled = await packWith('relabelled.key.pem', plain.replaceAll('PRIVATE KEY', 'ENCRYPTED PRIVATE KEY'));
+  assert.equal(relabelled.status, 1, relabelled.stdout); assert.equal(relabelled.parsed.error.code, 'E_KEY_MODE');
+  for (const [name, content] of [['two-blocks.key.pem', plain + encrypted], ['label-in-text.key.pem', plain + '# -----BEGIN ENCRYPTED PRIVATE KEY-----\n']]) {
+    const result = await packWith(name, content);
+    assert.equal(result.status, 1, name); assert.equal(result.parsed.error.code, 'E_KEY', name); assert.match(result.parsed.error.message, /exactly one PEM block/, name);
+    await assert.rejects(readFile(join(f.root, name + '.json')), { code: 'ENOENT' });
+  }
+  // A key that is really encrypted needs no particular mode, whatever its label says.
+  const genuine = await packWith('encrypted-relabelled.key.pem', encrypted.replaceAll('ENCRYPTED PRIVATE KEY', 'PRIVATE KEY'));
+  assert.equal(genuine.status, 0, genuine.stdout); assert.equal(genuine.parsed.warning, undefined);
+});
