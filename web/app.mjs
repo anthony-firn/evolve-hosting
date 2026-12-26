@@ -8,7 +8,8 @@ const commandsFor = (trusted) => (trusted ? '' : '# publisher.pub.pem must come 
 node bin/evolve-hosting.mjs activate --bundle release.evolve.json --key publisher.pub.pem --store .state/mirror
 node bin/evolve-hosting.mjs serve --key publisher.pub.pem --store .state/mirror`;
 $('commands').textContent = commandsFor(false);
-let active = null, candidate = null, verifyVersion = 0, planVersion = 0, used = new Set();
+// recent: the last release whose signature verified, shown or refused, which the Forget control checks again.
+let active = null, candidate = null, recent = null, verifyVersion = 0, planVersion = 0, used = new Set();
 const notice = (message, state = false) => { $('notice').textContent = message; $('notice').classList.toggle('error', state === true); $('notice').classList.toggle('pending', state === 'pending'); };
 const message = (error) => error?.code ? error.message : 'Could not complete this operation. Check the input or connection and try again.';
 // A key fetched from the same mirror as the bundle proves only consistency. Support turns on once the key comes from elsewhere.
@@ -19,9 +20,14 @@ const supportable = (release) => confirmed(release) && !expired(release.manifest
 // expiry date (schema v1), which never stop verifying, and expired ones.
 const expiryRequired = document.querySelector('meta[name="evolve-hosting-require-expiry"]')?.content === 'true';
 // The highest sequence verified in this browser for each publisher key and project, so an older copy is not shown as current.
-// Storage on this origin is also writable by the app it serves: this catches a stale copy, not a mirror that changes this page.
-const seenKey = (release) => `evolve-hosting.highest.${release.fingerprint}.${release.manifest.project.id}`;
-const highestSeen = (release) => { try { const n = Number(localStorage.getItem(seenKey(release))); return Number.isSafeInteger(n) ? n : 0; } catch { return 0; } };
+// localStorage belongs to the whole origin: every page and script it serves (the mirrored app and, on a shared host, other
+// projects) can read, change or delete these values. A changed value can only make the panel refuse a release, so the
+// refusal says the value may be wrong and the Forget control clears it. This catches a stale copy, not a mirror that
+// changes this page.
+const seenPrefix = (fingerprint) => `evolve-hosting.highest.${fingerprint}.`;
+const seenKey = (release) => seenPrefix(release.fingerprint) + release.manifest.project.id;
+// Only a positive safe integer written in plain decimal digits counts; any other stored value is ignored.
+const highestSeen = (release) => { try { const raw = localStorage.getItem(seenKey(release)); return /^[1-9][0-9]{0,15}$/.test(raw) && Number.isSafeInteger(Number(raw)) ? Number(raw) : 0; } catch { return 0; } };
 const remember = (release) => { try { if (release.manifest.sequence > highestSeen(release)) localStorage.setItem(seenKey(release), String(release.manifest.sequence)); } catch {} };
 // Narrow guard: text copied from this page (which the mirror controls) and entered before the window lost focus
 // cannot have come from an outside source. A fingerprint typed by hand, dragged, or copied after switching away is not detected.
@@ -36,9 +42,10 @@ async function verify(text, pem, source) {
   try {
     const release = await verifyBrowser(text, pem);
     if (version !== verifyVersion) return;
+    recent = { fingerprint: release.fingerprint, text, pem, source }; $('forget').disabled = false;
     if (expiryRequired) requireExpiry(release.manifest);
     const seen = highestSeen(release);
-    requireThat(release.manifest.sequence >= seen, 'E_DOWNGRADE', `This copy is older than a release verified in this browser before: it has sequence ${release.manifest.sequence}, and sequence ${seen} from the same publisher key and project was verified earlier. A mirror may be serving an out-of-date copy; get the current release from the publisher.`);
+    requireThat(release.manifest.sequence >= seen, 'E_DOWNGRADE', `This copy has sequence ${release.manifest.sequence}, but this browser remembers sequence ${seen} for the same publisher key and project. Either a newer release was verified in this browser before and a mirror is serving an out-of-date copy, or the remembered value is wrong: any page or script on this site can change it. Get the current release from the publisher. If you trust this copy, choose "Forget what this browser remembers about this publisher" to clear the value and check this copy again.`);
     remember(release); release.source = source; active = release; used = new Set(); planVersion++;
     render(release);
   } catch (error) { if (version === verifyVersion) notice(message(error) + (active ? ' The previous verified release remains displayed.' : ''), true); }
@@ -94,6 +101,13 @@ $('bundle').onchange = async (event) => {
   const file = event.target.files[0]; if (!file) return;
   if (file.size > LIMITS.bundle) return notice('The bundle exceeds the 24 MB import limit.', true);
   candidate = await file.text(); notice('File loaded locally. Verify it against your separately trusted public key.');
+};
+// Clears the remembered sequences for the last publisher key seen, then checks that release again. An older copy from that
+// key is caught again only after a newer release is verified in this browser.
+$('forget').onclick = async () => {
+  const last = recent; if (!last) return;
+  try { for (const key of Object.keys(localStorage)) if (key.startsWith(seenPrefix(last.fingerprint))) localStorage.removeItem(key); } catch {}
+  await verify(last.text, last.pem, last.source);
 };
 $('download').onclick = () => active && download(active.text, 'release.evolve.json', 'application/json');
 $('download-key').onclick = () => active && download(active.pem, confirmed(active) ? 'publisher.pub.pem' : 'mirror-key-not-confirmed.pub.pem', 'text/plain');

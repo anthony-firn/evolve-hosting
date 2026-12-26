@@ -149,7 +149,7 @@ try {
   assert.deepEqual(await page.locator('.mirror .status').allTextContents(), [`Serves a newer signed release: newer (sequence ${newer.manifest.sequence})`, 'Unavailable or reports a different release']);
   // Downgrade replay: after a newer release from this key and project was verified in this browser, the older one is
   // not shown as current again, also after a reload.
-  const older = new RegExp(`older than a release verified in this browser before: it has sequence ${fixture.manifest.sequence}, and sequence ${newer.manifest.sequence} `);
+  const older = new RegExp(`This copy has sequence ${fixture.manifest.sequence}, but this browser remembers sequence ${newer.manifest.sequence} for the same publisher key and project`);
   const shownId = await page.locator('#release-hash').textContent();
   await page.locator('#bundle').setInputFiles({ name: 'older.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(fixture)) });
   await page.getByRole('button', { name: 'Verify selected bundle', exact: true }).click();
@@ -195,8 +195,22 @@ try {
   await page.goto(`http://127.0.0.1:${staleMirror.address().port}/__evolve/`);
   await page.getByText('Key not confirmed', { exact: true }).waitFor(); assert.equal(await page.locator('#version').textContent(), 'second');
   await rollback(join(temporary, 'stale-store'), pem); await page.reload();
-  await page.getByText(/older than a release verified in this browser before: it has sequence 1, and sequence 2 /).waitFor();
+  await page.getByText(/This copy has sequence 1, but this browser remembers sequence 2 .*or the remembered value is wrong: any page or script on this site can change it/).waitFor();
   assert.equal(await page.locator('#version').textContent(), '-'); assert.equal(await page.locator('#verified').textContent(), 'Not verified');
+  // Forget clears what this browser remembers for that publisher key and checks the copy again.
+  const forget = page.getByRole('button', { name: 'Forget what this browser remembers about this publisher', exact: true });
+  await forget.click(); await page.getByText('Key not confirmed', { exact: true }).waitFor(); assert.equal(await page.locator('#version').textContent(), 'first');
+  // Any script on an origin can write this storage. A value that is not a plain positive integer is ignored; a forged huge
+  // one makes the panel refuse every release from that key until the visitor forgets it.
+  await page.goto('http://127.0.0.1:4199/'); await page.getByText('Key not confirmed', { exact: true }).waitFor();
+  const demoSeen = `evolve-hosting.highest.${readmeFingerprint}.${original.manifest.project.id}`;
+  await page.evaluate((key) => localStorage.setItem(key, '0x7fffffff'), demoSeen); await page.reload();
+  await page.getByText('Key not confirmed', { exact: true }).waitFor();
+  await page.evaluate((key) => localStorage.setItem(key, String(Number.MAX_SAFE_INTEGER)), demoSeen); await page.reload();
+  await page.getByText(new RegExp(`This copy has sequence 1, but this browser remembers sequence ${Number.MAX_SAFE_INTEGER} .*or the remembered value is wrong`)).waitFor();
+  assert.equal(await page.locator('#verified').textContent(), 'Not verified');
+  await forget.click(); await page.getByText('Key not confirmed', { exact: true }).waitFor();
+  assert.equal(await page.evaluate((key) => localStorage.getItem(key), demoSeen), '1');
   // A panel deployed with the require-expiry policy refuses a v1 release and an expired one, and accepts a current v2 release.
   const strict = await browser.newPage(); strict.on('pageerror', error => errors.push(error.message));
   await strict.route('http://127.0.0.1:4199/', async route => {
@@ -225,5 +239,5 @@ try {
   await page.reload(); await page.getByText('A browser-only task', { exact: true }).waitFor();
   await page.getByRole('link', { name: /Inspect this release/ }).click(); await page.getByText('Key not confirmed', { exact: true }).waitFor();
   assert.deepEqual(errors, []);
-  console.log('Browser checks passed: unconfirmed mirror key, its labels and download name, fingerprint copied from the page refused, fingerprint confirmation, hostile mirror with its own key, signed example, v1 labelled as having no expiry date, mobile layout, corrupt imports, wrong signer, expired release, safe rendering, mirror failures, newer signed release, older release refused after a newer one (import, reload and stock mirror), require-expiry policy, optional split donations, rejected/confirmed receipts, local app persistence and mirror portal. Payment reads used fixtures; no wallet was opened or funds sent.');
+  console.log('Browser checks passed: unconfirmed mirror key, its labels and download name, fingerprint copied from the page refused, fingerprint confirmation, hostile mirror with its own key, signed example, v1 labelled as having no expiry date, mobile layout, corrupt imports, wrong signer, expired release, safe rendering, mirror failures, newer signed release, older release refused after a newer one (import, reload and stock mirror), remembered sequence forgotten on request, forged or malformed remembered values, require-expiry policy, optional split donations, rejected/confirmed receipts, local app persistence and mirror portal. Payment reads used fixtures; no wallet was opened or funds sent.');
 } finally { if (browser) await browser.close(); hostile?.close(); staleMirror?.close(); preview.kill('SIGTERM'); await rm(temporary, { recursive: true, force: true }); }
