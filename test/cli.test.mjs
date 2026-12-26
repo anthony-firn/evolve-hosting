@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import { createPrivateKey, generateKeyPairSync, sign } from 'node:crypto';
 import { lookup as dnsLookup } from 'node:dns/promises';
 import { chmod, readFile, writeFile } from 'node:fs/promises';
@@ -13,9 +14,11 @@ import { verifyBundle } from '../src/release.mjs';
 import { canonical } from '../src/protocol.mjs';
 import { mirrorMetadata } from '../src/server.mjs';
 const publicDNS = async () => [{ address: '203.0.113.10', family: 4 }];
+const cliPath = new URL('../bin/evolve-hosting.mjs', import.meta.url).pathname;
 const cli = (args, options = {}) => {
-  const result = spawnSync(process.execPath, [new URL('../bin/evolve-hosting.mjs', import.meta.url).pathname, ...args, '--json'], { encoding: 'utf8', ...options });
-  return { ...result, parsed: JSON.parse(result.stdout) };
+  const result = spawnSync(process.execPath, [cliPath, ...args, '--json'], { encoding: 'utf8', ...options });
+  let parsed = null; try { parsed = JSON.parse(result.stdout); } catch {}
+  return { ...result, parsed };
 };
 
 test('CLI returns machine-readable success and safe errors without printing key material', async t => {
@@ -175,4 +178,26 @@ test('an encrypted signing key takes its passphrase from an inherited descriptor
   await chmod(f.keyPath, 0o644);
   assert.match(refused(cli(['pack', '--config', f.configPath, '--key', f.keyPath, '--out', join(f.root, 'readable.json')], { env: clean }), 'E_KEY_MODE'), /mode 0644\). Run chmod 600/);
   await assert.rejects(readFile(join(f.root, 'readable.json')), { code: 'ENOENT' });
+});
+
+test('the passphrase descriptor must be an inherited pipe, file or socket: never stdin, stdout, stderr or one of Node\'s own', async t => {
+  const f = await fixture(t), passphrase = 'throwaway test passphrase', encrypted = join(f.root, 'encrypted.key.pem');
+  await writeFile(encrypted, createPrivateKey(await readFile(f.keyPath)).export({ type: 'pkcs8', format: 'pem', cipher: 'aes-256-cbc', passphrase }), { mode: 0o600 });
+  const { EVOLVE_HOSTING_KEY_PASSPHRASE, EVOLVE_HOSTING_KEY_PASSPHRASE_FD, ...clean } = process.env;
+  const args = (out) => ['pack', '--config', f.configPath, '--key', encrypted, '--out', join(f.root, out)];
+  const refused = (fd) => {
+    // A crash (signal) or a hang (killed at the timeout) fails here before any output is parsed.
+    const result = cli(args(`fd-${fd}.json`), { env: { ...clean, EVOLVE_HOSTING_KEY_PASSPHRASE_FD: fd }, stdio: ['ignore', 'pipe', 'pipe'], timeout: 10_000 });
+    assert.equal(result.signal, null, `descriptor ${fd} must not crash or hang`); assert.equal(result.status, 1, `descriptor ${fd}`);
+    assert.equal(result.parsed.error.code, 'E_KEY_LOCKED', `descriptor ${fd}`); assert.ok(!result.stdout.includes(passphrase)); return result.parsed.error.message;
+  };
+  for (const fd of ['0', '1', '2', '01', '002']) assert.match(refused(fd), /other than stdin, stdout or stderr/, fd);
+  // Not inherited: these numbers are free or held by Node itself (event queue, io_uring, internal pipes). Reading one
+  // used to hang, and closing one afterwards aborted the process with a core dump.
+  for (let fd = 3; fd <= 12; fd++) assert.match(refused(String(fd)), /is not an inherited pipe, file or socket/, String(fd));
+  // An inherited socket works, and is closed only after the passphrase was read from it.
+  const child = spawn(process.execPath, [cliPath, ...args('socket.json'), '--json'], { env: { ...clean, EVOLVE_HOSTING_KEY_PASSPHRASE_FD: '3' }, stdio: ['ignore', 'pipe', 'pipe', 'pipe'] });
+  let stdout = ''; child.stdout.on('data', (data) => { stdout += data; }); child.stdio[3].end(passphrase + '\n');
+  const [code] = await once(child, 'close');
+  assert.equal(code, 0, stdout); assert.equal(JSON.parse(stdout).fingerprint, f.release.fingerprint);
 });

@@ -1,6 +1,6 @@
 import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, sign, verify } from 'node:crypto';
 import { readFile, lstat, realpath, writeFile, mkdir, unlink } from 'node:fs/promises';
-import { closeSync, readSync } from 'node:fs';
+import { closeSync, fstatSync, readdirSync, readlinkSync, readSync } from 'node:fs';
 import { resolve, dirname, join } from 'node:path';
 import { canonical, HostingError, LIMITS, parseEnvelope, requireThat, safePath, validateManifest } from './protocol.mjs';
 import { isAlgorandAddress } from '../vendor/fairground/src/rails/algorand.ts';
@@ -62,17 +62,28 @@ function prompt(question) {
     process.stderr.write(question); input.setRawMode(true); input.resume(); input.on('data', onData);
   });
 }
+// Linux: a pipe whose other end is also open in this process never reaches end of file, so reading it would hang. Node's
+// own internal pipes look like this when the named descriptor was never inherited.
+function ownPipe(fd) {
+  const target = (n) => { try { return readlinkSync(`/proc/self/fd/${n}`); } catch { return null; } };
+  const pipe = target(fd);
+  return !!pipe?.startsWith('pipe:') && readdirSync('/proc/self/fd').some((n) => Number(n) !== fd && target(n) === pipe);
+}
 // Never a command-line argument: an inherited file descriptor named in EVOLVE_HOSTING_KEY_PASSPHRASE_FD, then
 // EVOLVE_HOSTING_KEY_PASSPHRASE (set for this process only, for example by a secrets tool), then a terminal prompt.
 async function passphrase() {
   const fd = process.env[PASSPHRASE_FD], value = process.env[PASSPHRASE];
   delete process.env[PASSPHRASE_FD]; delete process.env[PASSPHRASE];
   if (fd !== undefined) {
-    requireThat(/^\d{1,4}$/.test(fd) && fd !== '1' && fd !== '2', 'E_KEY_LOCKED', `${PASSPHRASE_FD} must name an inherited file descriptor other than stdout or stderr.`);
+    const n = Number(fd);
+    requireThat(/^\d{1,4}$/.test(fd) && n > 2, 'E_KEY_LOCKED', `${PASSPHRASE_FD} must name an inherited file descriptor other than stdin, stdout or stderr (3 or higher).`);
+    // A number that was not inherited may be one of Node's own descriptors (event queue, internal pipe). Never read or close those.
+    let info = null; try { info = fstatSync(n); } catch {}
+    requireThat(info && (info.isFIFO() || info.isFile() || info.isSocket()) && !ownPipe(n), 'E_KEY_LOCKED', `File descriptor ${n} is not an inherited pipe, file or socket. Open it for this command (for example 3<passphrase-file) before naming it in ${PASSPHRASE_FD}.`);
     const buffer = Buffer.alloc(1025); let length = 0, read;
-    try { while (length < buffer.length && (read = readSync(Number(fd), buffer, length, buffer.length - length, null)) > 0) length += read; }
-    catch { throw new HostingError('E_KEY_LOCKED', `Could not read the passphrase from file descriptor ${fd}.`); }
-    finally { try { closeSync(Number(fd)); } catch {} }
+    try { while (length < buffer.length && (read = readSync(n, buffer, length, buffer.length - length, null)) > 0) length += read; }
+    catch { buffer.fill(0); throw new HostingError('E_KEY_LOCKED', `Could not read the passphrase from file descriptor ${n}.`); }
+    closeSync(n);
     if (length === buffer.length) { buffer.fill(0); throw new HostingError('E_KEY_LOCKED', 'The passphrase is longer than 1024 bytes.'); }
     if (buffer[length - 1] === 0x0a) length -= buffer[length - 2] === 0x0d ? 2 : 1;
     return buffer.subarray(0, length);
