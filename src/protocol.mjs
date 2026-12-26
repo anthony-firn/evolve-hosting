@@ -12,6 +12,7 @@ export function canonical(value) {
 }
 const text = (value, max = 160) => typeof value === 'string' && value.length > 0 && value.length <= max && !/[\u0000-\u001f\u007f]/.test(value);
 const id = (value) => typeof value === 'string' && /^[a-z0-9][a-z0-9-]{0,63}$/.test(value);
+const timestamp = (value) => typeof value === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(value) && Number.isFinite(Date.parse(value));
 const exact = (value, names) => {
   requireThat(value && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).sort().join(',') === [...names].sort().join(','), 'E_SCHEMA', 'Unexpected or missing object fields.');
 };
@@ -28,12 +29,15 @@ export function publicURL(value, { loopback = false } = {}) {
   requireThat(!url.username && !url.password && !url.search && !url.hash && (url.protocol === 'https:' || loopback && url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)), 'E_URL', 'Use HTTPS; HTTP is allowed only for explicit loopback mirrors.');
   return url;
 }
+/** v2 is v1 plus a required expiresAt. v1 releases never expire; verifiers that only know v1 refuse v2. */
 export function validateManifest(m) {
-  exact(m, ['schema', 'project', 'version', 'sequence', 'createdAt', 'files', 'mirrors', 'support', 'backends']);
-  requireThat(m.schema === 'evolve-hosting.release.v1', 'E_SCHEMA', 'Unsupported release schema.');
+  const v2 = m?.schema === 'evolve-hosting.release.v2';
+  exact(m, ['schema', 'project', 'version', 'sequence', 'createdAt', 'files', 'mirrors', 'support', 'backends', ...(v2 ? ['expiresAt'] : [])]);
+  requireThat(m.schema === 'evolve-hosting.release.v1' || v2, 'E_SCHEMA', 'Unsupported release schema.');
   exact(m.project, ['id', 'name', 'description']);
   requireThat(id(m.project.id) && text(m.project.name, 80) && text(m.project.description, 320), 'E_SCHEMA', 'Invalid project identity.');
-  requireThat(text(m.version, 40) && Number.isSafeInteger(m.sequence) && m.sequence > 0 && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(m.createdAt) && Number.isFinite(Date.parse(m.createdAt)), 'E_SCHEMA', 'Invalid version, sequence or timestamp.');
+  requireThat(text(m.version, 40) && Number.isSafeInteger(m.sequence) && m.sequence > 0 && timestamp(m.createdAt), 'E_SCHEMA', 'Invalid version, sequence or timestamp.');
+  requireThat(!v2 || timestamp(m.expiresAt) && Date.parse(m.expiresAt) > Date.parse(m.createdAt), 'E_SCHEMA', 'A v2 release needs an expiresAt timestamp later than createdAt.');
   requireThat(Array.isArray(m.files) && m.files.length > 0 && m.files.length <= LIMITS.files, 'E_LIMIT', 'Invalid asset count.');
   let total = 0; const paths = new Set();
   for (const file of m.files) {
@@ -62,6 +66,8 @@ export function validateManifest(m) {
   }
   return m;
 }
+/** A signed release past its expiresAt may be a stale copy that a mirror kept serving. */
+export const expired = (manifest) => manifest.expiresAt !== undefined && Date.parse(manifest.expiresAt) <= Date.now();
 export function parseEnvelope(value) {
   exact(value, ['schema', 'manifest', 'signature', 'assets']);
   requireThat(value.schema === 'evolve-hosting.bundle.v1', 'E_SCHEMA', 'Unsupported bundle schema.');

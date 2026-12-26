@@ -5,7 +5,7 @@ import { activate, rollback } from '../src/store.mjs';
 import { serve } from '../src/server.mjs';
 import { exportStatic } from '../src/export.mjs';
 import { doctor } from '../src/doctor.mjs';
-import { HostingError } from '../src/protocol.mjs';
+import { HostingError, expired } from '../src/protocol.mjs';
 const usage = `Evolve Hosting — Node 22.18+
 keygen   --private PATH --public PATH
 pack     --config PATH --key PRIVATE_KEY --out PATH
@@ -34,7 +34,11 @@ try {
     if (command === 'pack') { const r = await pack(values.config, values.key, values.out); output({ ok: true, releaseId: r.id, fingerprint: r.fingerprint, files: r.files.size, bytes: r.manifest.files.reduce((n, f) => n + f.size, 0) }); }
     if (['verify', 'export', 'activate', 'rollback', 'doctor', 'serve'].includes(command)) {
       const key = await readBounded(values.key, 16_000);
-      if (command === 'verify') { const r = verifyBundle(await readBounded(values.bundle), key); output({ ok: true, releaseId: r.id, fingerprint: r.fingerprint, files: r.files.size }); }
+      if (command === 'verify') {
+        const r = verifyBundle(await readBounded(values.bundle), key), { expiresAt } = r.manifest, stale = expired(r.manifest);
+        output({ ok: true, releaseId: r.id, fingerprint: r.fingerprint, files: r.files.size, ...expiresAt && { expiresAt, expired: stale },
+          ...stale && { warning: 'This release has expired. A mirror may be serving an out-of-date copy; get the current release from the publisher.' } });
+      }
       if (command === 'export') output({ ok: true, ...await exportStatic(values.bundle, key, values.out) });
       if (command === 'activate') output({ ok: true, ...await activate(values.bundle, values.store, key) });
       if (command === 'rollback') output({ ok: true, ...await rollback(values.store, key) });

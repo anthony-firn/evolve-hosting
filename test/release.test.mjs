@@ -42,6 +42,10 @@ test('signed manifests still enforce paths, sizes, counts and strict schemas', a
     m => m.mirrors = [{ name: 'Overlong URL', url: 'https://example.org/' + 'x'.repeat(2048) + '/' }],
     m => m.mirrors = [{ name: 'Wrong URL type', url: ['https://example.org/'] }],
     m => m.backends = [{ name: 'API', purpose: 'Wrong scheme', url: 'javascript:alert(1)' }],
+    m => m.expiresAt = '2099-01-01T00:00:00.000Z',
+    m => m.schema = 'evolve-hosting.release.v2',
+    m => { m.schema = 'evolve-hosting.release.v2'; m.expiresAt = m.createdAt; },
+    m => { m.schema = 'evolve-hosting.release.v2'; m.expiresAt = '2099-01-01'; },
   ]) {
     const envelope = structuredClone(f.release.envelope); modify(envelope.manifest);
     envelope.signature = sign(null, Buffer.from(canonical(envelope.manifest)), createPrivateKey(await readFile(f.keyPath))).toString('base64');

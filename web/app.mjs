@@ -1,5 +1,5 @@
 import { verifyBrowser, boundedText } from '../src/browser.mjs';
-import { LIMITS } from '../src/protocol.mjs';
+import { LIMITS, expired } from '../src/protocol.mjs';
 import { algorandUsdc, donationPlan, prepareDonation, fetchDonationReceipt } from '../src/support.mjs';
 const $ = (id) => document.getElementById(id);
 const el = (tag, text, className) => { const node = document.createElement(tag); if (text !== undefined) node.textContent = text; if (className) node.className = className; return node; };
@@ -13,6 +13,8 @@ const notice = (message, state = false) => { $('notice').textContent = message; 
 const message = (error) => error?.code ? error.message : 'Could not complete this operation. Check the input or connection and try again.';
 // A key fetched from the same mirror as the bundle proves only consistency. Support turns on once the key comes from elsewhere.
 const confirmed = (release) => release?.source === 'pasted' || release?.source === 'fingerprint';
+// An expired release may be an old copy that a mirror kept serving, with old recipients, so support stays off.
+const supportable = (release) => confirmed(release) && !expired(release.manifest);
 // Narrow guard: text copied from this page (which the mirror controls) and entered before the window lost focus
 // cannot have come from an outside source. A fingerprint typed by hand, dragged, or copied after switching away is not detected.
 let copiedHere = '';
@@ -32,15 +34,16 @@ async function verify(text, pem, source) {
   finally { if (version === verifyVersion) $('verify').disabled = false; }
 }
 function render(release) {
-  const m = release.manifest, trusted = confirmed(release);
+  const m = release.manifest, trusted = confirmed(release), stale = expired(m), support = trusted && !stale;
   $('version').textContent = m.version; $('file-count').textContent = m.files.length;
   $('size').textContent = bytes(m.files.reduce((n, f) => n + f.size, 0)); $('backend-count').textContent = m.backends.length;
   $('project').textContent = m.project.name; $('description').textContent = m.project.description;
   $('release-hash').textContent = release.id; $('fingerprint').textContent = release.fingerprint;
   $('fingerprint-label').textContent = trusted ? 'Publisher key fingerprint' : 'Fingerprint of the key this mirror serves (not confirmed)';
   $('download-key').textContent = trusted ? 'Download public key' : "Download this mirror's key (not confirmed)"; $('commands').textContent = commandsFor(trusted);
-  $('verified').textContent = trusted ? 'Bundle verified' : 'Key not confirmed'; $('verified').classList.toggle('unconfirmed', !trusted); $('confirm-key').hidden = trusted;
-  notice(trusted ? (release.source === 'fingerprint' ? 'Fingerprint confirmed. Signature and every public asset verified against this publisher key.' : 'Signature and every public asset verified against the publisher key you supplied.')
+  $('verified').textContent = stale ? 'Release expired' : trusted ? 'Bundle verified' : 'Key not confirmed'; $('verified').classList.toggle('unconfirmed', !support); $('confirm-key').hidden = trusted;
+  if (stale) notice(`This release expired at ${m.expiresAt}. A mirror may be serving an out-of-date copy. Get the current release from the publisher; support stays off for an expired release.`, true);
+  else notice(trusted ? (release.source === 'fingerprint' ? 'Fingerprint confirmed. Signature and every public asset verified against this publisher key.' : 'Signature and every public asset verified against the publisher key you supplied.')
     : "Next step: confirm the publisher. The signature matches the key this mirror serves, which proves nothing about who published it. Enter the publisher fingerprint from the publisher's README or another place you trust, or paste the publisher key. Support links turn on after that.", trusted ? false : 'pending');
   $('download').disabled = false; $('download-key').disabled = false; $('check-mirrors').disabled = false;
   $('assets').replaceChildren(...m.files.map((f) => { const item = el('li'); item.append(el('span', f.path), el('span', bytes(f.size))); item.title = f.sha256; return item; }));
@@ -50,17 +53,17 @@ function render(release) {
   }));
   if (!m.mirrors.length) $('mirror-list').append(el('p', 'No public mirrors are listed. You can still download and serve this release.'));
   $('backend-description').textContent = m.backends.length ? m.backends.map(b => `${b.name}: ${b.purpose} (${b.url})`).join(' | ') : 'This application has no declared backend. Its public files are sufficient to run it. Browser-local data belongs to each origin.';
-  $('fairground').href = m.support.fairgroundURL; $('fairground').hidden = !trusted;
+  $('fairground').href = m.support.fairgroundURL; $('fairground').hidden = !support;
   $('recipients').replaceChildren(...m.support.recipients.map((r) => {
-    const row = el('div', undefined, 'recipient'), label = el('label'), checkbox = el('input'); checkbox.type = 'checkbox'; checkbox.dataset.id = r.id; checkbox.disabled = !trusted;
+    const row = el('div', undefined, 'recipient'), label = el('label'), checkbox = el('input'); checkbox.type = 'checkbox'; checkbox.dataset.id = r.id; checkbox.disabled = !support;
     label.append(checkbox, document.createTextNode(r.name));
-    const input = el('input'); input.type = 'text'; input.inputMode = 'decimal'; input.value = '5.00'; input.setAttribute('aria-label', `USDC amount for ${r.name}`); input.dataset.amount = r.id; input.disabled = !trusted;
+    const input = el('input'); input.type = 'text'; input.inputMode = 'decimal'; input.value = '5.00'; input.setAttribute('aria-label', `USDC amount for ${r.name}`); input.dataset.amount = r.id; input.disabled = !support;
     row.append(label, el('p', r.address, 'address'), el('small', `${r.role} | ${trusted ? 'Publisher-reviewed' : 'Listed by this release; publisher not confirmed'} | ${new URL(r.origin).hostname}`), input);
     for (const control of [input, checkbox]) control.addEventListener('input', invalidatePayments);
     return row;
   }));
-  $('operators').textContent = !trusted ? 'Support turns on after you confirm the publisher above. The key on this page came from the mirror being checked.' : m.support.recipients.some(r => r.role === 'hosting') ? 'Hosting recipients are reviewed by this publisher. There are no traffic-based rewards.' : 'No community hosting recipients are listed yet. You can run a mirror without donating.';
-  $('prepare').disabled = !trusted || !m.support.recipients.length;
+  $('operators').textContent = stale ? 'Support is off because this release has expired. Get the current release from the publisher.' : !trusted ? 'Support turns on after you confirm the publisher above. The key on this page came from the mirror being checked.' : m.support.recipients.some(r => r.role === 'hosting') ? 'Hosting recipients are reviewed by this publisher. There are no traffic-based rewards.' : 'No community hosting recipients are listed yet. You can run a mirror without donating.';
+  $('prepare').disabled = !support || !m.support.recipients.length;
   invalidatePayments();
 }
 function invalidatePayments() { planVersion++; $('payments').replaceChildren(); $('payment-status').textContent = ''; }
@@ -109,7 +112,7 @@ $('check-mirrors').onclick = async () => {
   } finally { $('check-mirrors').disabled = false; }
 };
 $('prepare').onclick = async () => {
-  if (!active || !confirmed(active)) return;
+  if (!active || !supportable(active)) return;
   const release = active, current = ++planVersion, amounts = {};
   $('prepare').disabled = true; $('payments').replaceChildren(); $('payment-status').textContent = 'Checking the selected recipients on Algorand mainnet...';
   try {

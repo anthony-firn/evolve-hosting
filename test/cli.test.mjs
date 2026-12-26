@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { spawnSync } from 'node:child_process';
-import { generateKeyPairSync, sign } from 'node:crypto';
+import { createPrivateKey, generateKeyPairSync, sign } from 'node:crypto';
 import { lookup as dnsLookup } from 'node:dns/promises';
-import { readFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { createServer } from 'node:http';
 import { fixture } from './helpers.mjs';
 import { doctor, pinnedFetch } from '../src/doctor.mjs';
@@ -104,4 +105,22 @@ test('doctor connects to the address it checked and never resolves the mirror na
   const result = await doctor({ bundle, key: f.key, checkMirrors: true, allowLocal: true, lookup: async () => [at] });
   assert.equal(result.checks[1].ok, true, result.checks[1].message);
   assert.deepEqual(seen, [`name.invalid:${port}`, `name.invalid:${port}`, `localhost:${port}`]);
+});
+
+test('v2 releases carry a signed expiry: verify warns and doctor fails once it has passed', async t => {
+  const f = await fixture(t);
+  f.config.schema = 'evolve-hosting.release.v2'; f.config.expiresAt = '2099-01-01T00:00:00.000Z';
+  const current = await f.next(2);
+  const fresh = cli(['doctor', '--bundle', current, '--key', f.publicPath]), checked = cli(['verify', '--bundle', current, '--key', f.publicPath]);
+  assert.equal(fresh.status, 0); assert.deepEqual(fresh.parsed.checks[1], { code: 'expiry', ok: true, expiresAt: '2099-01-01T00:00:00.000Z', message: 'Release is current until 2099-01-01T00:00:00.000Z.' });
+  assert.equal(checked.parsed.expired, false); assert.equal(checked.parsed.warning, undefined);
+  f.config.expiresAt = '2020-01-01T00:00:00.000Z';
+  await assert.rejects(f.next(3), { code: 'E_SCHEMA' }, 'a release cannot be packed already expired');
+  // An old signed release that a stale mirror keeps serving: still a valid signature, now past its expiry.
+  const manifest = { ...verifyBundle(await readFile(current), f.key).manifest, createdAt: '2020-01-01T00:00:00.000Z', expiresAt: '2020-04-01T00:00:00.000Z' };
+  const old = join(f.root, 'expired.json'), signature = sign(null, Buffer.from(canonical(manifest)), createPrivateKey(await readFile(f.keyPath))).toString('base64');
+  await writeFile(old, JSON.stringify({ ...JSON.parse(await readFile(current, 'utf8')), manifest, signature }));
+  const warned = cli(['verify', '--bundle', old, '--key', f.publicPath]), failed = cli(['doctor', '--bundle', old, '--key', f.publicPath]);
+  assert.equal(warned.status, 0); assert.equal(warned.parsed.expired, true); assert.match(warned.parsed.warning, /expired/);
+  assert.equal(failed.status, 1); assert.equal(failed.parsed.ok, false); assert.equal(failed.parsed.checks[1].code, 'expiry'); assert.equal(failed.parsed.checks[1].ok, false);
 });

@@ -87,6 +87,15 @@ try {
   await page.locator('#bundle').setInputFiles({ name: 'release.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(original)) });
   await page.getByRole('button', { name: 'Verify selected bundle', exact: true }).click();
   await page.getByText(/not signed by the supplied key/).waitFor();
+  // An expired v2 release still verifies, but the panel says so and keeps support off.
+  const stale = structuredClone(original);
+  Object.assign(stale.manifest, { schema: 'evolve-hosting.release.v2', createdAt: '2020-01-01T00:00:00.000Z', expiresAt: '2020-04-01T00:00:00.000Z' });
+  stale.signature = sign(null, Buffer.from(canonical(stale.manifest)), keys.privateKey).toString('base64');
+  await page.locator('#bundle').setInputFiles({ name: 'expired.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(stale)) });
+  await page.getByRole('button', { name: 'Verify selected bundle', exact: true }).click();
+  await page.getByText(/This release expired at 2020-04-01T00:00:00\.000Z/).waitFor();
+  assert.equal(await page.locator('#verified').textContent(), 'Release expired'); assert.equal(await page.locator('#prepare').isDisabled(), true);
+  assert.equal(await page.locator('#recipients input[type=checkbox]:enabled').count(), 0); assert.equal(await page.locator('#fairground').isVisible(), false);
   const fixture = structuredClone(original);
   fixture.manifest.project.name = '<img src=x onerror=alert(1)> Fixture';
   fixture.manifest.support.recipients.push({ ...fixture.manifest.support.recipients[0], id: 'operator', name: 'Fixture hosting operator', role: 'hosting', address: encodeAddress(new Uint8Array(32).fill(4)) });
@@ -164,5 +173,5 @@ try {
   await page.reload(); await page.getByText('A browser-only task', { exact: true }).waitFor();
   await page.getByRole('link', { name: /Inspect this release/ }).click(); await page.getByText('Key not confirmed', { exact: true }).waitFor();
   assert.deepEqual(errors, []);
-  console.log('Browser checks passed: unconfirmed mirror key, its labels and download name, fingerprint copied from the page refused, fingerprint confirmation, hostile mirror with its own key, signed example, mobile layout, corrupt imports, wrong signer, safe rendering, mirror failures, newer signed release, optional split donations, rejected/confirmed receipts, local app persistence and mirror portal. Payment reads used fixtures; no wallet was opened or funds sent.');
+  console.log('Browser checks passed: unconfirmed mirror key, its labels and download name, fingerprint copied from the page refused, fingerprint confirmation, hostile mirror with its own key, signed example, mobile layout, corrupt imports, wrong signer, expired release, safe rendering, mirror failures, newer signed release, optional split donations, rejected/confirmed receipts, local app persistence and mirror portal. Payment reads used fixtures; no wallet was opened or funds sent.');
 } finally { if (browser) await browser.close(); hostile?.close(); preview.kill('SIGTERM'); await rm(temporary, { recursive: true, force: true }); }

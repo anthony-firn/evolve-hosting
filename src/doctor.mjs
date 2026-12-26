@@ -4,7 +4,7 @@ import { request as httpRequest } from 'node:http';
 import { request as httpsRequest } from 'node:https';
 import { Readable } from 'node:stream';
 import { verifyBundle, readBounded } from './release.mjs';
-import { LIMITS, publicURL } from './protocol.mjs';
+import { LIMITS, expired, publicURL } from './protocol.mjs';
 // Mirror checks never contact non-public addresses: unspecified, loopback, private, shared (CGNAT), link-local,
 // protocol-assignment, benchmarking, multicast and reserved IPv4; and in IPv6 the same plus unique-local,
 // site-local, multicast and the forms that embed an IPv4 address (compatible, translated, NAT64, 6to4).
@@ -36,6 +36,9 @@ async function bounded(request, url, maximum, { address, family }) {
 export async function doctor({ bundle, key, checkMirrors = false, allowLocal = false, fetch: request = pinnedFetch, lookup = dnsLookup }) {
   const release = verifyBundle(await readBounded(bundle), key);
   const checks = [{ code: 'release', ok: true, message: 'Signature, asset hashes, paths and limits verified against supplied trust key.' }];
+  const { expiresAt } = release.manifest;
+  if (expiresAt) checks.push(expired(release.manifest) ? { code: 'expiry', ok: false, expiresAt, message: `Release expired at ${expiresAt}. Mirrors can still serve it; get the current release from the publisher.` }
+    : { code: 'expiry', ok: true, expiresAt, message: `Release is current until ${expiresAt}.` });
   if (checkMirrors) for (const mirror of release.manifest.mirrors) {
     try {
       const base = publicURL(mirror.url, { loopback: true });
