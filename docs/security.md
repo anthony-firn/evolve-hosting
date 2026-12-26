@@ -35,6 +35,31 @@ When the browser panel loads the bundle and the public key from the same mirror,
 
 Key revocation/rotation is manual in v1. Distribute a replacement public key independently and provision a new mirror store after reviewing the migration. There is no transparency log, network-wide revocation service or automatic key rollover.
 
+## Signing key
+
+The publisher's Ed25519 signing key decides the app code and the support recipients. Anyone who copies it can sign a release with a higher sequence and their own recipients, and mirrors and browsers will accept it. Keep it encrypted at rest.
+
+- `pack` reads an encrypted PKCS#8 PEM (`BEGIN ENCRYPTED PRIVATE KEY`) and decrypts it in memory only. The passphrase comes from the inherited file descriptor named in `EVOLVE_HOSTING_KEY_PASSPHRASE_FD`, from `EVOLVE_HOSTING_KEY_PASSPHRASE` (for a secrets tool that sets it for this one process), or from a terminal prompt with echo off. There is no passphrase option, because other processes can read command-line arguments. When it unlocks a key, `pack` removes both variables from its own environment.
+- An unencrypted key still works, with a warning. It is refused if group or other users have any access to the file (mode wider than 0600).
+- `keygen` writes an unencrypted key with mode 0600. Encrypt it with OpenSSL, which uses scrypt and AES-256-CBC. Check that the encrypted copy works before you delete the plaintext:
+
+```sh
+umask 077
+openssl pkcs8 -topk8 -scrypt -in .private/my-project.key.pem -out .private/my-project.enc.key.pem
+node bin/evolve-hosting.mjs pack --config hosting.json --key .private/my-project.enc.key.pem --out dist/check.evolve.json
+shred -u .private/my-project.key.pem
+```
+
+To make a new key that is never written unencrypted:
+
+```sh
+umask 077
+openssl genpkey -algorithm ed25519 | openssl pkcs8 -topk8 -scrypt -out .private/my-project.key.pem
+openssl pkey -in .private/my-project.key.pem -pubout -out .private/my-project.pub.pem
+```
+
+Use OpenSSL's default scrypt cost; that is what was tested. `shred` cannot promise erasure on SSDs or copy-on-write filesystems, and backups may hold copies. Treat a key that was stored unencrypted as exposed to anything that ran as your user in that time. Encryption protects the file, not a running `pack`: a process running as the same user can still read the passphrase from the environment or the key from memory. A separate user account for untrusted tools is the stronger boundary.
+
 ## Activation and serving
 
 The operator controls its local store, keys, machine and reverse proxy. Local malicious administrators and concurrent modification by unrelated local programs are outside the trust boundary. Do not use a shared world-writable store. Bundle files are immutable by release ID; an exclusive update lock serializes cooperating writers. Verified state activates through a temporary file and rename. This is local-filesystem atomic replacement, not a multi-machine transaction or a promise of durability after arbitrary power loss. After a crash, inspect state and processes before removing a stale `update.lock`.
@@ -65,7 +90,7 @@ Each payment has a cryptographically random session nonce in its note, an exact 
 
 - `test/release.test.mjs`: independent key, signature/integrity failure, strict schema, path/size limits, symlinks, private-key data, refusal to overwrite.
 - `test/store.test.mjs`: preserved active release, hot updates, rollback and replay barrier, concurrency, pinned project/key, restricted HTTP access, reused failure for a broken store, verified static export.
-- `test/cli.test.mjs`: JSON, safe failure output, signed expiry (verify warns, doctor fails), offline diagnostics, explicit network checks, refusal of non-public mirror addresses (also through DNS and IPv4-embedding IPv6 forms), requests pinned to the checked address (DNS rebinding), and newer releases on other mirrors.
+- `test/cli.test.mjs`: JSON, safe failure output, encrypted signing keys (passphrase from a descriptor or the environment, never an argument; wrong passphrase; unresolved reference), refusal of unencrypted keys other users can read, signed expiry (verify warns, doctor fails), offline diagnostics, explicit network checks, refusal of non-public mirror addresses (also through DNS and IPv4-embedding IPv6 forms), requests pinned to the checked address (DNS rebinding), and newer releases on other mirrors.
 - `test/support.test.mjs`: no-custody wallet links, recipient readiness, correct chain/asset/amount/note/time, split payments and receipt reuse.
 - `test/browser.mjs`: browser verifier, unconfirmed mirror key with support off and its labels, fingerprint copied from the page refused, fingerprint confirmation, a hostile mirror running the stock server with its own key and recipients, mobile layout, untrusted text, failed mirrors, a newer signed release on a listed mirror, an expired release with support off, opt-in donations, rejected/accepted receipt fixtures, local storage and inspection portal.
 - `tools/drill.mjs`: independent CLI processes and stores, rejected corruption, one offline process and a surviving copy. Its report states exactly what was measured.

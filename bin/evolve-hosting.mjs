@@ -15,6 +15,9 @@ activate --bundle PATH --key PUBLIC_KEY --store PATH
 rollback --key PUBLIC_KEY --store PATH
 serve    --key PUBLIC_KEY --store PATH [--host 127.0.0.1] [--port 4198]
 doctor   --bundle PATH --key PUBLIC_KEY [--check-mirrors [--allow-local]]
+An encrypted signing key (BEGIN ENCRYPTED PRIVATE KEY) is unlocked with a passphrase typed at the terminal, read from the
+inherited file descriptor named in EVOLVE_HOSTING_KEY_PASSPHRASE_FD, or taken from EVOLVE_HOSTING_KEY_PASSPHRASE. There is
+no passphrase option. An unencrypted signing key must have mode 0600 or stricter.
 All commands accept --json. No command provisions cloud services, changes DNS or sends payments.
 Default serving is loopback-only; use a trusted HTTPS reverse proxy for public access.`;
 const args = process.argv.slice(2), json = args.includes('--json');
@@ -30,8 +33,9 @@ try {
     if (!allowed[command] || Object.keys(values).some((v) => v !== 'json' && !allowed[command].includes(v))) throw new HostingError('E_ARGS', 'Unknown command or option. Run --help.');
     const required = allowed[command].filter((v) => !['host', 'port', 'check-mirrors', 'allow-local'].includes(v));
     if (required.some((v) => !values[v])) throw new HostingError('E_ARGS', 'Missing required option. Run --help.');
-    if (command === 'keygen') output({ ok: true, ...await generateKeys(values.private, values.public) });
-    if (command === 'pack') { const r = await pack(values.config, values.key, values.out); output({ ok: true, releaseId: r.id, fingerprint: r.fingerprint, files: r.files.size, bytes: r.manifest.files.reduce((n, f) => n + f.size, 0) }); }
+    const plaintext = { warning: 'The signing key is stored unencrypted. Encrypt it; see "Signing key" in docs/security.md.' };
+    if (command === 'keygen') output({ ok: true, ...await generateKeys(values.private, values.public), ...plaintext });
+    if (command === 'pack') { const r = await pack(values.config, values.key, values.out); output({ ok: true, releaseId: r.id, fingerprint: r.fingerprint, files: r.files.size, bytes: r.manifest.files.reduce((n, f) => n + f.size, 0), ...!r.encryptedKey && plaintext }); }
     if (['verify', 'export', 'activate', 'rollback', 'doctor', 'serve'].includes(command)) {
       const key = await readBounded(values.key, 16_000);
       if (command === 'verify') {

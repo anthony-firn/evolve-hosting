@@ -3,7 +3,8 @@ import { test } from 'node:test';
 import { spawnSync } from 'node:child_process';
 import { createPrivateKey, generateKeyPairSync, sign } from 'node:crypto';
 import { lookup as dnsLookup } from 'node:dns/promises';
-import { readFile, writeFile } from 'node:fs/promises';
+import { chmod, readFile, writeFile } from 'node:fs/promises';
+import { closeSync, openSync } from 'node:fs';
 import { join } from 'node:path';
 import { createServer } from 'node:http';
 import { fixture } from './helpers.mjs';
@@ -12,8 +13,8 @@ import { verifyBundle } from '../src/release.mjs';
 import { canonical } from '../src/protocol.mjs';
 import { mirrorMetadata } from '../src/server.mjs';
 const publicDNS = async () => [{ address: '203.0.113.10', family: 4 }];
-const cli = args => {
-  const result = spawnSync(process.execPath, [new URL('../bin/evolve-hosting.mjs', import.meta.url).pathname, ...args, '--json'], { encoding: 'utf8' });
+const cli = (args, options = {}) => {
+  const result = spawnSync(process.execPath, [new URL('../bin/evolve-hosting.mjs', import.meta.url).pathname, ...args, '--json'], { encoding: 'utf8', ...options });
   return { ...result, parsed: JSON.parse(result.stdout) };
 };
 
@@ -123,4 +124,33 @@ test('v2 releases carry a signed expiry: verify warns and doctor fails once it h
   const warned = cli(['verify', '--bundle', old, '--key', f.publicPath]), failed = cli(['doctor', '--bundle', old, '--key', f.publicPath]);
   assert.equal(warned.status, 0); assert.equal(warned.parsed.expired, true); assert.match(warned.parsed.warning, /expired/);
   assert.equal(failed.status, 1); assert.equal(failed.parsed.ok, false); assert.equal(failed.parsed.checks[1].code, 'expiry'); assert.equal(failed.parsed.checks[1].ok, false);
+});
+
+test('an encrypted signing key takes its passphrase from an inherited descriptor or the environment, never an argument', async t => {
+  const f = await fixture(t), passphrase = 'throwaway test passphrase', encrypted = join(f.root, 'encrypted.key.pem'), passFile = join(f.root, 'passphrase.txt');
+  await writeFile(encrypted, createPrivateKey(await readFile(f.keyPath)).export({ type: 'pkcs8', format: 'pem', cipher: 'aes-256-cbc', passphrase }), { mode: 0o644 });
+  await writeFile(passFile, passphrase + '\n', { mode: 0o600 });
+  const { EVOLVE_HOSTING_KEY_PASSPHRASE, EVOLVE_HOSTING_KEY_PASSPHRASE_FD, ...clean } = process.env;
+  const packWith = (out, env = {}, options = {}) => cli(['pack', '--config', f.configPath, '--key', encrypted, '--out', join(f.root, out)], { env: { ...clean, ...env }, ...options });
+  const refused = (result, code) => {
+    assert.equal(result.status, 1); assert.equal(result.parsed.error.code, code); assert.equal(result.stderr, '');
+    assert.ok(!result.stdout.includes(passphrase) && !result.stdout.includes('PRIVATE KEY')); return result.parsed.error.message;
+  };
+  assert.match(refused(packWith('locked.json'), 'E_KEY_LOCKED'), /EVOLVE_HOSTING_KEY_PASSPHRASE_FD or EVOLVE_HOSTING_KEY_PASSPHRASE/);
+  refused(packWith('wrong.json', { EVOLVE_HOSTING_KEY_PASSPHRASE: 'not the passphrase' }), 'E_KEY');
+  refused(packWith('reference.json', { EVOLVE_HOSTING_KEY_PASSPHRASE: 'evk:hosting/publisher' }), 'E_KEY_LOCKED');
+  refused(cli(['pack', '--config', f.configPath, '--key', encrypted, '--out', join(f.root, 'argument.json'), '--passphrase', passphrase]), 'E_ARGS');
+  await assert.rejects(readFile(join(f.root, 'wrong.json')), { code: 'ENOENT' });
+  const fromEnv = packWith('env.json', { EVOLVE_HOSTING_KEY_PASSPHRASE: passphrase });
+  assert.equal(fromEnv.status, 0, fromEnv.stdout); assert.equal(fromEnv.parsed.fingerprint, f.release.fingerprint); assert.equal(fromEnv.parsed.warning, undefined);
+  const fd = openSync(passFile, 'r'); t.after(() => { try { closeSync(fd); } catch {} });
+  const fromFd = packWith('fd.json', { EVOLVE_HOSTING_KEY_PASSPHRASE_FD: '3' }, { stdio: ['ignore', 'pipe', 'pipe', fd] });
+  assert.equal(fromFd.status, 0, fromFd.stdout); assert.equal(fromFd.parsed.fingerprint, f.release.fingerprint);
+  assert.equal(cli(['verify', '--bundle', join(f.root, 'fd.json'), '--key', f.publicPath]).status, 0);
+  // Existing unencrypted keys keep working at 0600, with a warning, and are refused when other users can read them.
+  const plain = cli(['pack', '--config', f.configPath, '--key', f.keyPath, '--out', join(f.root, 'plain.json')], { env: clean });
+  assert.equal(plain.status, 0); assert.match(plain.parsed.warning, /unencrypted/);
+  await chmod(f.keyPath, 0o644);
+  assert.match(refused(cli(['pack', '--config', f.configPath, '--key', f.keyPath, '--out', join(f.root, 'readable.json')], { env: clean }), 'E_KEY_MODE'), /mode 0644\). Run chmod 600/);
+  await assert.rejects(readFile(join(f.root, 'readable.json')), { code: 'ENOENT' });
 });
