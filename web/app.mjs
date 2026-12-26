@@ -1,5 +1,5 @@
 import { verifyBrowser, boundedText } from '../src/browser.mjs';
-import { LIMITS, expired } from '../src/protocol.mjs';
+import { LIMITS, expired, requireExpiry, requireThat } from '../src/protocol.mjs';
 import { algorandUsdc, donationPlan, prepareDonation, fetchDonationReceipt } from '../src/support.mjs';
 const $ = (id) => document.getElementById(id);
 const el = (tag, text, className) => { const node = document.createElement(tag); if (text !== undefined) node.textContent = text; if (className) node.className = className; return node; };
@@ -15,6 +15,14 @@ const message = (error) => error?.code ? error.message : 'Could not complete thi
 const confirmed = (release) => release?.source === 'pasted' || release?.source === 'fingerprint';
 // An expired release may be an old copy that a mirror kept serving, with old recipients, so support stays off.
 const supportable = (release) => confirmed(release) && !expired(release.manifest);
+// Set by whoever deploys this panel: <meta name="evolve-hosting-require-expiry" content="true"> refuses releases with no
+// expiry date (schema v1), which never stop verifying, and expired ones.
+const expiryRequired = document.querySelector('meta[name="evolve-hosting-require-expiry"]')?.content === 'true';
+// The highest sequence verified in this browser for each publisher key and project, so an older copy is not shown as current.
+// Storage on this origin is also writable by the app it serves: this catches a stale copy, not a mirror that changes this page.
+const seenKey = (release) => `evolve-hosting.highest.${release.fingerprint}.${release.manifest.project.id}`;
+const highestSeen = (release) => { try { const n = Number(localStorage.getItem(seenKey(release))); return Number.isSafeInteger(n) ? n : 0; } catch { return 0; } };
+const remember = (release) => { try { if (release.manifest.sequence > highestSeen(release)) localStorage.setItem(seenKey(release), String(release.manifest.sequence)); } catch {} };
 // Narrow guard: text copied from this page (which the mirror controls) and entered before the window lost focus
 // cannot have come from an outside source. A fingerprint typed by hand, dragged, or copied after switching away is not detected.
 let copiedHere = '';
@@ -28,22 +36,26 @@ async function verify(text, pem, source) {
   try {
     const release = await verifyBrowser(text, pem);
     if (version !== verifyVersion) return;
-    release.source = source; active = release; used = new Set(); planVersion++;
+    if (expiryRequired) requireExpiry(release.manifest);
+    const seen = highestSeen(release);
+    requireThat(release.manifest.sequence >= seen, 'E_DOWNGRADE', `This copy is older than a release verified in this browser before: it has sequence ${release.manifest.sequence}, and sequence ${seen} from the same publisher key and project was verified earlier. A mirror may be serving an out-of-date copy; get the current release from the publisher.`);
+    remember(release); release.source = source; active = release; used = new Set(); planVersion++;
     render(release);
   } catch (error) { if (version === verifyVersion) notice(message(error) + (active ? ' The previous verified release remains displayed.' : ''), true); }
   finally { if (version === verifyVersion) $('verify').disabled = false; }
 }
 function render(release) {
   const m = release.manifest, trusted = confirmed(release), stale = expired(m), support = trusted && !stale;
+  const expiry = m.expiresAt ? ` It expires at ${m.expiresAt}.` : ' This release has no expiry date (schema v1), so an old copy looks the same as the current one. Use Check mirrors to look for a newer release.';
   $('version').textContent = m.version; $('file-count').textContent = m.files.length;
   $('size').textContent = bytes(m.files.reduce((n, f) => n + f.size, 0)); $('backend-count').textContent = m.backends.length;
   $('project').textContent = m.project.name; $('description').textContent = m.project.description;
   $('release-hash').textContent = release.id; $('fingerprint').textContent = release.fingerprint;
   $('fingerprint-label').textContent = trusted ? 'Publisher key fingerprint' : 'Fingerprint of the key this mirror serves (not confirmed)';
   $('download-key').textContent = trusted ? 'Download public key' : "Download this mirror's key (not confirmed)"; $('commands').textContent = commandsFor(trusted);
-  $('verified').textContent = stale ? 'Release expired' : trusted ? 'Bundle verified' : 'Key not confirmed'; $('verified').classList.toggle('unconfirmed', !support); $('confirm-key').hidden = trusted;
+  $('verified').textContent = stale ? 'Release expired' : !trusted ? 'Key not confirmed' : m.expiresAt ? 'Bundle verified' : 'Verified, no expiry date'; $('verified').classList.toggle('unconfirmed', !support); $('confirm-key').hidden = trusted;
   if (stale) notice(`This release expired at ${m.expiresAt}. A mirror may be serving an out-of-date copy. Get the current release from the publisher; support stays off for an expired release.`, true);
-  else notice(trusted ? (release.source === 'fingerprint' ? 'Fingerprint confirmed. Signature and every public asset verified against this publisher key.' : 'Signature and every public asset verified against the publisher key you supplied.')
+  else notice(trusted ? (release.source === 'fingerprint' ? 'Fingerprint confirmed. Signature and every public asset verified against this publisher key.' : 'Signature and every public asset verified against the publisher key you supplied.') + expiry
     : "Next step: confirm the publisher. The signature matches the key this mirror serves, which proves nothing about who published it. Enter the publisher fingerprint from the publisher's README or another place you trust, or paste the publisher key. Support links turn on after that.", trusted ? false : 'pending');
   $('download').disabled = false; $('download-key').disabled = false; $('check-mirrors').disabled = false;
   $('assets').replaceChildren(...m.files.map((f) => { const item = el('li'); item.append(el('span', f.path), el('span', bytes(f.size))); item.title = f.sha256; return item; }));
@@ -100,7 +112,7 @@ $('check-mirrors').onclick = async () => {
           // Freshness: a claimed newer release counts only if this same key signed it for this project.
           const newer = await verifyBrowser(await boundedText(new URL('__evolve/release.json', mirror.url)), release.pem);
           if (newer.manifest.project.id !== release.manifest.project.id || newer.manifest.sequence <= release.manifest.sequence) throw Error();
-          state.textContent = `Serves a newer signed release: ${newer.manifest.version} (sequence ${newer.manifest.sequence})`; state.classList.add('error');
+          remember(newer); state.textContent = `Serves a newer signed release: ${newer.manifest.version} (sequence ${newer.manifest.sequence})`; state.classList.add('error');
           if (!newest || newer.manifest.sequence > newest.sequence) newest = { sequence: newer.manifest.sequence, name: mirror.name };
           return;
         }

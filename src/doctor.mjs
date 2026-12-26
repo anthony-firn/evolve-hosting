@@ -33,12 +33,13 @@ async function bounded(request, url, maximum, { address, family }) {
   finally { await reader.cancel().catch(() => {}); }
   return Buffer.concat(chunks);
 }
-export async function doctor({ bundle, key, checkMirrors = false, allowLocal = false, fetch: request = pinnedFetch, lookup = dnsLookup }) {
+export async function doctor({ bundle, key, checkMirrors = false, allowLocal = false, requireExpiry = false, fetch: request = pinnedFetch, lookup = dnsLookup }) {
   const release = verifyBundle(await readBounded(bundle), key);
   const checks = [{ code: 'release', ok: true, message: 'Signature, asset hashes, paths and limits verified against supplied trust key.' }];
   const { expiresAt } = release.manifest;
   if (expiresAt) checks.push(expired(release.manifest) ? { code: 'expiry', ok: false, expiresAt, message: `Release expired at ${expiresAt}. Mirrors can still serve it; get the current release from the publisher.` }
     : { code: 'expiry', ok: true, expiresAt, message: `Release is current until ${expiresAt}.` });
+  else if (requireExpiry) checks.push({ code: 'expiry', ok: false, message: 'Release has no expiry date (schema v1), so an old copy never stops verifying. --require-expiry refuses it.' });
   if (checkMirrors) for (const mirror of release.manifest.mirrors) {
     try {
       const base = publicURL(mirror.url, { loopback: true });

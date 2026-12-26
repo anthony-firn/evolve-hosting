@@ -126,6 +126,28 @@ test('v2 releases carry a signed expiry: verify warns and doctor fails once it h
   assert.equal(failed.status, 1); assert.equal(failed.parsed.ok, false); assert.equal(failed.parsed.checks[1].code, 'expiry'); assert.equal(failed.parsed.checks[1].ok, false);
 });
 
+test('--require-expiry: verify refuses and doctor fails a release with no expiry date (v1) or an expired one', async t => {
+  const f = await fixture(t), v2 = { schema: 'evolve-hosting.release.v2' };
+  // Downgrade replay: a stale or hostile mirror keeps serving an old v1 release that the same key signed years ago.
+  const oldV1 = await f.signed('old-v1.json', m => { m.createdAt = '2020-01-01T00:00:00.000Z'; });
+  const current = await f.signed('current-v2.json', m => Object.assign(m, v2, { expiresAt: '2099-01-01T00:00:00.000Z' }));
+  const expiredV2 = await f.signed('expired-v2.json', m => Object.assign(m, v2, { createdAt: '2020-01-01T00:00:00.000Z', expiresAt: '2020-04-01T00:00:00.000Z' }));
+  const run = (command, bundle, ...flags) => cli([command, '--bundle', bundle, '--key', f.publicPath, ...flags]);
+  assert.equal(run('verify', oldV1).status, 0, 'without the policy an old v1 release still verifies; this is the gap the flag closes');
+  assert.equal(run('doctor', oldV1).status, 0);
+  for (const [bundle, code] of [[oldV1, 'E_NO_EXPIRY'], [expiredV2, 'E_EXPIRED']]) {
+    const refused = run('verify', bundle, '--require-expiry');
+    assert.equal(refused.status, 1); assert.equal(refused.parsed.ok, false); assert.equal(refused.parsed.error.code, code);
+  }
+  const failed = run('doctor', oldV1, '--require-expiry');
+  assert.equal(failed.status, 1); assert.equal(failed.parsed.ok, false);
+  assert.equal(failed.parsed.checks[1].code, 'expiry'); assert.equal(failed.parsed.checks[1].ok, false); assert.match(failed.parsed.checks[1].message, /no expiry date/);
+  assert.equal(run('doctor', expiredV2, '--require-expiry').status, 1);
+  const accepted = run('verify', current, '--require-expiry'), checked = run('doctor', current, '--require-expiry');
+  assert.equal(accepted.status, 0, accepted.stdout); assert.equal(accepted.parsed.expired, false);
+  assert.equal(checked.status, 0, checked.stdout); assert.equal(checked.parsed.checks[1].ok, true);
+});
+
 test('an encrypted signing key takes its passphrase from an inherited descriptor or the environment, never an argument', async t => {
   const f = await fixture(t), passphrase = 'throwaway test passphrase', encrypted = join(f.root, 'encrypted.key.pem'), passFile = join(f.root, 'passphrase.txt');
   await writeFile(encrypted, createPrivateKey(await readFile(f.keyPath)).export({ type: 'pkcs8', format: 'pem', cipher: 'aes-256-cbc', passphrase }), { mode: 0o644 });

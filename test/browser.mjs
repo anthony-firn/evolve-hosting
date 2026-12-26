@@ -6,12 +6,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { generateKeyPairSync, sign } from 'node:crypto';
 import { canonical } from '../src/protocol.mjs';
-import { activate } from '../src/store.mjs';
+import { activate, rollback } from '../src/store.mjs';
 import { fingerprint } from '../src/release.mjs';
 import { serve } from '../src/server.mjs';
 import { MAINNET_GENESIS_HASH, USDC_ASSET_ID, encodeAddress } from '../vendor/fairground/src/rails/algorand.ts';
 const preview = spawn(process.execPath, ['tools/preview.mjs'], { stdio: ['ignore', 'pipe', 'pipe'] });
-let browser, hostile;
+let browser, hostile, staleMirror;
 const temporary = await mkdtemp(join(tmpdir(), 'evolve-hosting-e2e-'));
 const trustedKey = await readFile('public/publisher.pub.pem', 'utf8'), readmeFingerprint = (await readFile('README.md', 'utf8')).match(/```text\n([a-f0-9]{64})\n```/)[1];
 // Support stays off while the only key is the one served next to the bundle.
@@ -58,7 +58,9 @@ try {
   await page.getByText(/was copied from this page/).waitFor(); await assertSupportOff(page);
   await page.evaluate(() => dispatchEvent(new Event('blur')));
   await page.getByRole('button', { name: 'Confirm fingerprint', exact: true }).click();
-  await page.getByText('Bundle verified', { exact: true }).waitFor();
+  // The published example is v1: the panel says plainly that it has no expiry date instead of the wording used for v2.
+  await page.getByText('Verified, no expiry date', { exact: true }).waitFor();
+  await page.getByText(/This release has no expiry date \(schema v1\), so an old copy looks the same as the current one/).waitFor();
   assert.equal(await page.locator('#fingerprint-label').textContent(), 'Publisher key fingerprint');
   assert.equal(await page.locator('#download-key').textContent(), 'Download public key'); assert.doesNotMatch(await page.locator('#commands').textContent(), /#/);
   const [publisherKeyDownload] = await Promise.all([page.waitForEvent('download'), page.locator('#download-key').click()]);
@@ -104,6 +106,7 @@ try {
   await page.locator('#bundle').setInputFiles({ name: 'fixture.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(fixture)) });
   await page.getByRole('button', { name: 'Verify selected bundle', exact: true }).click();
   await page.getByText('Signature and every public asset verified against the publisher key you supplied.').waitFor();
+  assert.equal(await page.locator('#verified').textContent(), 'Verified, no expiry date');
   assert.equal(await page.locator('#project img').count(), 0);
   assert.equal(await page.locator('#recipients input[type=checkbox]:checked').count(), 0);
   await page.getByRole('checkbox', { name: 'EvolveTech development', exact: true }).check();
@@ -144,6 +147,21 @@ try {
   await page.getByRole('button', { name: 'Check mirrors', exact: true }).click();
   await page.getByText(/This copy is out of date: Fresh mirror serves a newer release signed by the same key/).waitFor();
   assert.deepEqual(await page.locator('.mirror .status').allTextContents(), [`Serves a newer signed release: newer (sequence ${newer.manifest.sequence})`, 'Unavailable or reports a different release']);
+  // Downgrade replay: after a newer release from this key and project was verified in this browser, the older one is
+  // not shown as current again, also after a reload.
+  const older = new RegExp(`older than a release verified in this browser before: it has sequence ${fixture.manifest.sequence}, and sequence ${newer.manifest.sequence} `);
+  const shownId = await page.locator('#release-hash').textContent();
+  await page.locator('#bundle').setInputFiles({ name: 'older.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(fixture)) });
+  await page.getByRole('button', { name: 'Verify selected bundle', exact: true }).click();
+  await page.getByText(older).waitFor(); assert.equal(await page.locator('#release-hash').textContent(), shownId);
+  await page.reload(); await page.getByText('Key not confirmed', { exact: true }).waitFor();
+  await page.getByText('Verify your own release', { exact: true }).click(); await page.locator('#key').fill(pem);
+  await page.locator('#bundle').setInputFiles({ name: 'older.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(fixture)) });
+  await page.getByRole('button', { name: 'Verify selected bundle', exact: true }).click();
+  await page.getByText(older).waitFor(); assert.equal(await page.locator('#version').textContent(), original.manifest.version);
+  await page.locator('#bundle').setInputFiles({ name: 'newer.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(newer)) });
+  await page.getByRole('button', { name: 'Verify selected bundle', exact: true }).click();
+  await page.getByText('Verified, no expiry date', { exact: true }).waitFor(); assert.equal(await page.locator('#version').textContent(), 'newer');
   // A hostile mirror runs the stock server with its own key, the published project identity and its own recipient.
   const attacker = generateKeyPairSync('ed25519'), attackerKey = attacker.publicKey.export({ type: 'spki', format: 'pem' }), hostileBundle = structuredClone(original);
   hostileBundle.manifest.support.recipients = hostileBundle.manifest.support.recipients.map(r => ({ ...r, address: encodeAddress(new Uint8Array(32).fill(9)) }));
@@ -167,11 +185,45 @@ try {
   await page.locator('#key').fill(trustedKey);
   await page.getByRole('button', { name: 'Verify selected bundle', exact: true }).click();
   await page.getByText(/not signed by the supplied key/).waitFor(); await assertSupportOff(page);
+  // The same downgrade from a mirror running the stock server: it served sequence 2, then went back to sequence 1.
+  const signedCopy = (sequence, version) => { const r = structuredClone(original); Object.assign(r.manifest, { sequence, version }); r.signature = sign(null, Buffer.from(canonical(r.manifest)), keys.privateKey).toString('base64'); return r; };
+  for (const [sequence, version] of [[1, 'first'], [2, 'second']]) {
+    await writeFile(join(temporary, `stale-${sequence}.json`), JSON.stringify(signedCopy(sequence, version)));
+    await activate(join(temporary, `stale-${sequence}.json`), join(temporary, 'stale-store'), pem);
+  }
+  staleMirror = await serve({ store: join(temporary, 'stale-store'), key: pem, port: 0 });
+  await page.goto(`http://127.0.0.1:${staleMirror.address().port}/__evolve/`);
+  await page.getByText('Key not confirmed', { exact: true }).waitFor(); assert.equal(await page.locator('#version').textContent(), 'second');
+  await rollback(join(temporary, 'stale-store'), pem); await page.reload();
+  await page.getByText(/older than a release verified in this browser before: it has sequence 1, and sequence 2 /).waitFor();
+  assert.equal(await page.locator('#version').textContent(), '-'); assert.equal(await page.locator('#verified').textContent(), 'Not verified');
+  // A panel deployed with the require-expiry policy refuses a v1 release and an expired one, and accepts a current v2 release.
+  const strict = await browser.newPage(); strict.on('pageerror', error => errors.push(error.message));
+  await strict.route('http://127.0.0.1:4199/', async route => {
+    const response = await route.fetch(), html = await response.text();
+    assert.match(html, /<meta name="evolve-hosting-require-expiry" content="false">/);
+    return route.fulfill({ response, body: html.replace('name="evolve-hosting-require-expiry" content="false"', 'name="evolve-hosting-require-expiry" content="true"') });
+  });
+  await strict.goto('http://127.0.0.1:4199/');
+  await strict.getByText(/This release has no expiry date \(schema v1\), and expiry is required/).waitFor();
+  assert.equal(await strict.locator('#version').textContent(), '-'); assert.equal(await strict.locator('#verified').textContent(), 'Not verified');
+  const current = structuredClone(original);
+  Object.assign(current.manifest, { schema: 'evolve-hosting.release.v2', expiresAt: '2099-01-01T00:00:00.000Z' });
+  current.signature = sign(null, Buffer.from(canonical(current.manifest)), keys.privateKey).toString('base64');
+  await strict.getByText('Verify your own release', { exact: true }).click(); await strict.locator('#key').fill(pem);
+  await strict.locator('#bundle').setInputFiles({ name: 'current.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(current)) });
+  await strict.getByRole('button', { name: 'Verify selected bundle', exact: true }).click();
+  await strict.getByText('Bundle verified', { exact: true }).waitFor(); await strict.getByText(/It expires at 2099-01-01T00:00:00\.000Z\./).waitFor();
+  await strict.locator('#bundle').setInputFiles({ name: 'expired.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(stale)) });
+  await strict.getByRole('button', { name: 'Verify selected bundle', exact: true }).click();
+  await strict.getByText(/This release expired at 2020-04-01T00:00:00\.000Z\. A mirror may be serving an out-of-date copy; get the current release from the publisher\. The previous verified release remains displayed\./).waitFor();
+  assert.equal(await strict.locator('#verified').textContent(), 'Bundle verified');
+  await strict.close();
   await page.goto('http://127.0.0.1:4199/example/');
   await page.getByRole('textbox', { name: 'Add something to your list' }).fill('A browser-only task');
   await page.getByRole('button', { name: 'Add', exact: true }).click();
   await page.reload(); await page.getByText('A browser-only task', { exact: true }).waitFor();
   await page.getByRole('link', { name: /Inspect this release/ }).click(); await page.getByText('Key not confirmed', { exact: true }).waitFor();
   assert.deepEqual(errors, []);
-  console.log('Browser checks passed: unconfirmed mirror key, its labels and download name, fingerprint copied from the page refused, fingerprint confirmation, hostile mirror with its own key, signed example, mobile layout, corrupt imports, wrong signer, expired release, safe rendering, mirror failures, newer signed release, optional split donations, rejected/confirmed receipts, local app persistence and mirror portal. Payment reads used fixtures; no wallet was opened or funds sent.');
-} finally { if (browser) await browser.close(); hostile?.close(); preview.kill('SIGTERM'); await rm(temporary, { recursive: true, force: true }); }
+  console.log('Browser checks passed: unconfirmed mirror key, its labels and download name, fingerprint copied from the page refused, fingerprint confirmation, hostile mirror with its own key, signed example, v1 labelled as having no expiry date, mobile layout, corrupt imports, wrong signer, expired release, safe rendering, mirror failures, newer signed release, older release refused after a newer one (import, reload and stock mirror), require-expiry policy, optional split donations, rejected/confirmed receipts, local app persistence and mirror portal. Payment reads used fixtures; no wallet was opened or funds sent.');
+} finally { if (browser) await browser.close(); hostile?.close(); staleMirror?.close(); preview.kill('SIGTERM'); await rm(temporary, { recursive: true, force: true }); }
