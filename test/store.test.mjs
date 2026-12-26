@@ -105,6 +105,17 @@ test('activate, export and serve refuse an expired release unless allowExpired, 
   assert.equal((await activate(await f.next(2), f.store, f.key)).warning, undefined);
 });
 
+test('rollback refuses an expired previous release unless allowExpired, which warns, as activate does', async t => {
+  const f = await fixture(t);
+  const expiredPath = await f.signed('expired.json', m => Object.assign(m, { schema: 'evolve-hosting.release.v2', createdAt: '2020-01-01T00:00:00.000Z', expiresAt: '2020-04-01T00:00:00.000Z' }));
+  await activate(expiredPath, f.store, f.key, { allowExpired: true }); await activate(await f.next(2), f.store, f.key);
+  const before = await stateAt(f.store);
+  await assert.rejects(rollback(f.store, f.key), { code: 'E_EXPIRED', message: /expired at 2020-04-01T00:00:00\.000Z.*--allow-expired/ });
+  assert.deepEqual(await stateAt(f.store), before, 'the refused rollback changed nothing');
+  const result = await rollback(f.store, f.key, { allowExpired: true });
+  assert.match(result.warning, /--allow-expired/); assert.equal((await stateAt(f.store)).current, before.previous);
+});
+
 test('a mirror stops serving its release once the release expires', async t => {
   const f = await fixture(t), expiresAt = new Date(Date.now() + 2500).toISOString();
   await activate(await f.signed('soon.json', m => Object.assign(m, { schema: 'evolve-hosting.release.v2', expiresAt })), f.store, f.key);

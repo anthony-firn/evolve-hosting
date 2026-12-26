@@ -12,11 +12,11 @@ pack     --config PATH --key PRIVATE_KEY --out PATH
 verify   --bundle PATH --key PUBLIC_KEY [--require-expiry]
 export   --bundle PATH --key PUBLIC_KEY --out NEW_DIRECTORY [--allow-expired]
 activate --bundle PATH --key PUBLIC_KEY --store PATH [--allow-expired]
-rollback --key PUBLIC_KEY --store PATH
+rollback --key PUBLIC_KEY --store PATH [--allow-expired]
 serve    --key PUBLIC_KEY --store PATH [--host 127.0.0.1] [--port 4198] [--allow-expired]
 doctor   --bundle PATH --key PUBLIC_KEY [--require-expiry] [--check-mirrors [--allow-local]]
 --require-expiry refuses a release with no expiry date (schema v1), which never stops verifying, and an expired one.
-export, activate and serve refuse an expired release; --allow-expired uses it anyway, with a warning. verify warns.
+export, activate, rollback and serve refuse an expired release; --allow-expired uses it anyway, with a warning. verify warns.
 An encrypted signing key (BEGIN ENCRYPTED PRIVATE KEY) is unlocked with a passphrase typed at the terminal, read from the
 inherited file descriptor named in EVOLVE_HOSTING_KEY_PASSPHRASE_FD, or taken from EVOLVE_HOSTING_KEY_PASSPHRASE. There is
 no passphrase option. An unencrypted signing key must have mode 0600 or stricter.
@@ -34,7 +34,7 @@ try {
     const options = Object.fromEntries(['private', 'public', 'config', 'key', 'out', 'bundle', 'store', 'host', 'port'].map((k) => [k, { type: 'string' }]));
     for (const flag of ['json', 'check-mirrors', 'allow-local', 'require-expiry', 'allow-expired']) options[flag] = { type: 'boolean' };
     const { values } = parseArgs({ args, options });
-    const allowed = { keygen: ['private', 'public'], pack: ['config', 'key', 'out'], verify: ['bundle', 'key', 'require-expiry'], export: ['bundle', 'key', 'out', 'allow-expired'], activate: ['bundle', 'key', 'store', 'allow-expired'], rollback: ['key', 'store'], serve: ['key', 'store', 'host', 'port', 'allow-expired'], doctor: ['bundle', 'key', 'check-mirrors', 'allow-local', 'require-expiry'] };
+    const allowed = { keygen: ['private', 'public'], pack: ['config', 'key', 'out'], verify: ['bundle', 'key', 'require-expiry'], export: ['bundle', 'key', 'out', 'allow-expired'], activate: ['bundle', 'key', 'store', 'allow-expired'], rollback: ['key', 'store', 'allow-expired'], serve: ['key', 'store', 'host', 'port', 'allow-expired'], doctor: ['bundle', 'key', 'check-mirrors', 'allow-local', 'require-expiry'] };
     if (!allowed[command] || Object.keys(values).some((v) => v !== 'json' && !allowed[command].includes(v))) throw new HostingError('E_ARGS', 'Unknown command or option. Run --help.');
     const required = allowed[command].filter((v) => !['host', 'port', 'check-mirrors', 'allow-local', 'require-expiry', 'allow-expired'].includes(v));
     if (required.some((v) => !values[v])) throw new HostingError('E_ARGS', 'Missing required option. Run --help.');
@@ -52,7 +52,7 @@ try {
       const allowExpired = !!values['allow-expired'];
       if (command === 'export') output({ ok: true, ...await exportStatic(values.bundle, key, values.out, { allowExpired }) });
       if (command === 'activate') output({ ok: true, ...await activate(values.bundle, values.store, key, { allowExpired }) });
-      if (command === 'rollback') output({ ok: true, ...await rollback(values.store, key) });
+      if (command === 'rollback') output({ ok: true, ...await rollback(values.store, key, { allowExpired }) });
       if (command === 'doctor') { const result = await doctor({ bundle: values.bundle, key, checkMirrors: !!values['check-mirrors'], allowLocal: !!values['allow-local'], requireExpiry: !!values['require-expiry'] }); output(result); if (!result.ok) process.exitCode = 1; }
       if (command === 'serve') {
         const port = values.port === undefined ? 4198 : Number(values.port);

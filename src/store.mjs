@@ -54,13 +54,15 @@ export async function activate(bundlePath, root, key, { allowExpired = false } =
     return { id: candidate.id, changed: true, ...warning };
   });
 }
-export async function rollback(root, key) {
+/** Rollback puts an older release back in service, so an expired one is refused unless allowExpired, as in activate. */
+export async function rollback(root, key, { allowExpired = false } = {}) {
   return locked(root, async (directory) => {
     const active = await loadActive(directory, key), state = active.state;
     requireThat(state.previous, 'E_STATE', 'There is no previous release.');
     const previous = verifyBundle(await readBounded(releasePath(directory, state.previous)), key);
     requireThat(previous.id === state.previous && previous.manifest.project.id === state.project, 'E_STATE', 'Previous release does not match state.');
+    const warning = refuseExpired(previous.manifest, allowExpired);
     await commit(directory, { ...state, current: state.previous, previous: state.current });
-    return { id: state.previous, highWater: state.highWater };
+    return { id: state.previous, highWater: state.highWater, ...warning };
   });
 }

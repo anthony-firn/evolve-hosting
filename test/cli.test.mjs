@@ -267,7 +267,7 @@ test('a signing key is treated as encrypted only if it parses as encrypted, and 
   assert.equal(genuine.status, 0, genuine.stdout); assert.equal(genuine.parsed.warning, undefined);
 });
 
-test('the CLI refuses an expired release for activate, export and serve unless --allow-expired, and warnings go to stderr', async t => {
+test('the CLI refuses an expired release for activate, export, rollback and serve unless --allow-expired, and warnings go to stderr', async t => {
   const f = await fixture(t);
   const expiredPath = await f.signed('expired.json', m => Object.assign(m, { schema: 'evolve-hosting.release.v2', createdAt: '2020-01-01T00:00:00.000Z', expiresAt: '2020-04-01T00:00:00.000Z' }));
   const warned = /^WARNING: This release expired at 2020-04-01T00:00:00\.000Z\./;
@@ -280,6 +280,12 @@ test('the CLI refuses an expired release for activate, export and serve unless -
   // The store now holds the expired release: serve refuses to start instead of serving it.
   const served = cli(['serve', '--key', f.publicPath, '--store', f.store, '--port', '0'], { timeout: 10_000 });
   assert.equal(served.signal, null, 'serve exits instead of serving'); assert.equal(served.status, 1); assert.equal(served.parsed.error.code, 'E_EXPIRED');
+  // A current release replaces it; rolling back to the expired one is refused the same way.
+  assert.equal(cli(['activate', '--bundle', await f.next(2), '--key', f.publicPath, '--store', f.store]).status, 0);
+  const rollback = ['rollback', '--key', f.publicPath, '--store', f.store], refusedRollback = cli(rollback);
+  assert.equal(refusedRollback.status, 1); assert.equal(refusedRollback.parsed.error.code, 'E_EXPIRED'); assert.match(refusedRollback.parsed.error.message, /--allow-expired/);
+  const allowedRollback = cli([...rollback, '--allow-expired']);
+  assert.equal(allowedRollback.status, 0, allowedRollback.stdout); assert.match(allowedRollback.stderr, warned);
   // verify keeps exit code 0 for a valid signature, with the warning on stderr as well as in its output.
   const verified = cli(['verify', '--bundle', expiredPath, '--key', f.publicPath]);
   assert.equal(verified.status, 0); assert.equal(verified.parsed.expired, true); assert.match(verified.parsed.warning, /expired at 2020-04-01/); assert.match(verified.stderr, warned);
