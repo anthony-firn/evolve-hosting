@@ -17,7 +17,7 @@ Node **22.18 or later** is required. No provider account, wallet, donation or cl
 ```sh
 git clone https://github.com/anthony-firn/evolve-hosting.git
 cd evolve-hosting
-npm ci
+npm ci --ignore-scripts
 npm run build
 node bin/evolve-hosting.mjs verify --bundle public/demo.release.json --key public/publisher.pub.pem --json
 node bin/evolve-hosting.mjs activate --bundle public/demo.release.json --key public/publisher.pub.pem --store .state/mirror

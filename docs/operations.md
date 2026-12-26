@@ -8,7 +8,7 @@ The CLI can serve the signed release on an operator's machine or export it for a
 
 ## Measured local recovery
 
-Run `npm run drill` after `npm ci` and `npm run build`. It uses the public signed example, creates temporary stores, starts two separate CLI processes, checks their app responses, attempts a corrupted activation, stops one process, and checks the other. Temporary stores and processes are removed afterward. Read `drill-report.json` for the observed timings and release fingerprint.
+Run `npm run drill` after `npm ci --ignore-scripts` and `npm run build`. It uses the public signed example, creates temporary stores, starts two separate CLI processes, checks their app responses, attempts a corrupted activation, stops one process, and checks the other. Temporary stores and processes are removed afterward. Read `drill-report.json` for the observed timings and release fingerprint.
 
 This is a loopback drill. It measures process availability and request latency on one machine. It does not measure DNS propagation, public failover, network partitions between countries, free-tier sustainability or production uptime. Rerunning replaces the local report with a new observation; CI does not silently update the committed record.
 
