@@ -12,7 +12,7 @@ import { fixture } from './helpers.mjs';
 import { doctor, pinnedFetch } from '../src/doctor.mjs';
 import { verifyBundle } from '../src/release.mjs';
 import { canonical } from '../src/protocol.mjs';
-import { mirrorMetadata } from '../src/server.mjs';
+import { mirrorMetadata, serve } from '../src/server.mjs';
 const publicDNS = async () => [{ address: '203.0.113.10', family: 4 }];
 const cliPath = new URL('../bin/evolve-hosting.mjs', import.meta.url).pathname;
 const cli = (args, options = {}) => {
@@ -137,6 +137,11 @@ test('--require-expiry: verify refuses and doctor fails a release with no expiry
   const expiredV2 = await f.signed('expired-v2.json', m => Object.assign(m, v2, { createdAt: '2020-01-01T00:00:00.000Z', expiresAt: '2020-04-01T00:00:00.000Z' }));
   const run = (command, bundle, ...flags) => cli([command, '--bundle', bundle, '--key', f.publicPath, ...flags]);
   assert.equal(run('verify', oldV1).status, 0, 'without the policy an old v1 release still verifies; this is the gap the flag closes');
+  // verify says plainly that a v1 release has no expiry date, in its JSON and in its plain output.
+  assert.match(run('verify', oldV1).parsed.expiry, /^none\. This release has no expiry date \(schema v1\)/);
+  const plain = spawnSync(process.execPath, [cliPath, 'verify', '--bundle', oldV1, '--key', f.publicPath], { encoding: 'utf8' });
+  assert.equal(plain.status, 0); assert.match(plain.stdout, /^expiry: none\. This release has no expiry date \(schema v1\), so an old copy verifies the same as the current one/m);
+  assert.equal(run('verify', current).parsed.expiry, undefined);
   assert.equal(run('doctor', oldV1).status, 0);
   for (const [bundle, code] of [[oldV1, 'E_NO_EXPIRY'], [expiredV2, 'E_EXPIRED']]) {
     const refused = run('verify', bundle, '--require-expiry');
@@ -149,6 +154,32 @@ test('--require-expiry: verify refuses and doctor fails a release with no expiry
   const accepted = run('verify', current, '--require-expiry'), checked = run('doctor', current, '--require-expiry');
   assert.equal(accepted.status, 0, accepted.stdout); assert.equal(accepted.parsed.expired, false);
   assert.equal(checked.status, 0, checked.stdout); assert.equal(checked.parsed.checks[1].ok, true);
+});
+
+test('activate, export, rollback and serve take --require-expiry: no expiry date (v1) is refused, --allow-expired still applies', async t => {
+  const f = await fixture(t), v2 = { schema: 'evolve-hosting.release.v2' };
+  const current = await f.signed('current-v2.json', m => Object.assign(m, v2, { sequence: 2, expiresAt: '2099-01-01T00:00:00.000Z' }));
+  const expiredV2 = await f.signed('expired-v2.json', m => Object.assign(m, v2, { sequence: 3, createdAt: '2020-01-01T00:00:00.000Z', expiresAt: '2020-04-01T00:00:00.000Z' }));
+  const refused = (args, code = 'E_NO_EXPIRY') => { const r = cli([...args, '--require-expiry']); assert.equal(r.status, 1, args[0]); assert.equal(r.parsed.error.code, code, args[0]); };
+  // f.bundle is the fixture's v1 release.
+  refused(['activate', '--bundle', f.bundle, '--key', f.publicPath, '--store', f.store]);
+  refused(['export', '--bundle', f.bundle, '--key', f.publicPath, '--out', join(f.root, 'v1-site')]);
+  await assert.rejects(readFile(join(f.root, 'v1-site/index.html')), { code: 'ENOENT' });
+  // Activated without the flag, the v1 release is not served under it.
+  assert.equal(cli(['activate', '--bundle', f.bundle, '--key', f.publicPath, '--store', f.store]).status, 0);
+  const served = cli(['serve', '--key', f.publicPath, '--store', f.store, '--port', '0', '--require-expiry'], { timeout: 10_000 });
+  assert.equal(served.signal, null, 'serve exits instead of serving'); assert.equal(served.status, 1); assert.equal(served.parsed.error.code, 'E_NO_EXPIRY');
+  // A current v2 release is accepted; rolling back from it to the v1 release is refused.
+  const activated = cli(['activate', '--bundle', current, '--key', f.publicPath, '--store', f.store, '--require-expiry']);
+  assert.equal(activated.status, 0, activated.stdout);
+  assert.equal(cli(['export', '--bundle', current, '--key', f.publicPath, '--out', join(f.root, 'v2-site'), '--require-expiry']).status, 0);
+  const server = await serve({ store: f.store, key: f.key, port: 0, requireExpiry: true }); t.after(() => server.close());
+  assert.equal(await (await fetch(`http://127.0.0.1:${server.address().port}`)).text(), '<h1>First release</h1>');
+  refused(['rollback', '--key', f.publicPath, '--store', f.store]);
+  // An expired v2 release is refused, and --allow-expired lets it through with a warning, also under --require-expiry.
+  refused(['activate', '--bundle', expiredV2, '--key', f.publicPath, '--store', f.store], 'E_EXPIRED');
+  const allowed = cli(['activate', '--bundle', expiredV2, '--key', f.publicPath, '--store', f.store, '--require-expiry', '--allow-expired']);
+  assert.equal(allowed.status, 0, allowed.stdout); assert.match(allowed.parsed.warning, /expired/);
 });
 
 test('an encrypted signing key takes its passphrase from an inherited descriptor or the environment, never an argument', async t => {

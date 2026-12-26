@@ -33,8 +33,8 @@ async function commit(root, state) {
   try { await writeFile(temporary, JSON.stringify(state) + '\n', { flag: 'wx', mode: 0o600 }); await rename(temporary, join(root, 'active.json')); }
   finally { await rm(temporary, { force: true }); }
 }
-export async function activate(bundlePath, root, key, { allowExpired = false } = {}) {
-  const candidate = verifyBundle(await readBounded(bundlePath), key), warning = refuseExpired(candidate.manifest, allowExpired);
+export async function activate(bundlePath, root, key, { allowExpired = false, requireExpiry = false } = {}) {
+  const candidate = verifyBundle(await readBounded(bundlePath), key), warning = refuseExpired(candidate.manifest, allowExpired, requireExpiry);
   return locked(root, async (directory) => {
     const state = await stateAt(directory);
     if (state) {
@@ -55,13 +55,13 @@ export async function activate(bundlePath, root, key, { allowExpired = false } =
   });
 }
 /** Rollback puts an older release back in service, so an expired one is refused unless allowExpired, as in activate. */
-export async function rollback(root, key, { allowExpired = false } = {}) {
+export async function rollback(root, key, { allowExpired = false, requireExpiry = false } = {}) {
   return locked(root, async (directory) => {
     const active = await loadActive(directory, key), state = active.state;
     requireThat(state.previous, 'E_STATE', 'There is no previous release.');
     const previous = verifyBundle(await readBounded(releasePath(directory, state.previous)), key);
     requireThat(previous.id === state.previous && previous.manifest.project.id === state.project, 'E_STATE', 'Previous release does not match state.');
-    const warning = refuseExpired(previous.manifest, allowExpired);
+    const warning = refuseExpired(previous.manifest, allowExpired, requireExpiry);
     await commit(directory, { ...state, current: state.previous, previous: state.current });
     return { id: state.previous, highWater: state.highWater, ...warning };
   });

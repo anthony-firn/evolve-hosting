@@ -10,13 +10,14 @@ const usage = `Evolve Hosting — Node 22.18+
 keygen   --private PATH --public PATH
 pack     --config PATH --key PRIVATE_KEY --out PATH
 verify   --bundle PATH --key PUBLIC_KEY [--require-expiry]
-export   --bundle PATH --key PUBLIC_KEY --out NEW_DIRECTORY [--allow-expired]
-activate --bundle PATH --key PUBLIC_KEY --store PATH [--allow-expired]
-rollback --key PUBLIC_KEY --store PATH [--allow-expired]
-serve    --key PUBLIC_KEY --store PATH [--host 127.0.0.1] [--port 4198] [--allow-expired]
+export   --bundle PATH --key PUBLIC_KEY --out NEW_DIRECTORY [--require-expiry] [--allow-expired]
+activate --bundle PATH --key PUBLIC_KEY --store PATH [--require-expiry] [--allow-expired]
+rollback --key PUBLIC_KEY --store PATH [--require-expiry] [--allow-expired]
+serve    --key PUBLIC_KEY --store PATH [--host 127.0.0.1] [--port 4198] [--require-expiry] [--allow-expired]
 doctor   --bundle PATH --key PUBLIC_KEY [--require-expiry] [--check-mirrors [--allow-local]]
 --require-expiry refuses a release with no expiry date (schema v1), which never stops verifying, and an expired one.
-export, activate, rollback and serve refuse an expired release; --allow-expired uses it anyway, with a warning. verify warns.
+export, activate, rollback and serve refuse an expired release; --allow-expired uses it anyway, with a warning, also
+together with --require-expiry. verify warns, and says so when a release has no expiry date.
 An encrypted signing key (BEGIN ENCRYPTED PRIVATE KEY) is unlocked with a passphrase typed at the terminal, read from the
 inherited file descriptor named in EVOLVE_HOSTING_KEY_PASSPHRASE_FD, or taken from EVOLVE_HOSTING_KEY_PASSPHRASE. There is
 no passphrase option. An unencrypted signing key must have mode 0600 or stricter.
@@ -34,7 +35,7 @@ try {
     const options = Object.fromEntries(['private', 'public', 'config', 'key', 'out', 'bundle', 'store', 'host', 'port'].map((k) => [k, { type: 'string' }]));
     for (const flag of ['json', 'check-mirrors', 'allow-local', 'require-expiry', 'allow-expired']) options[flag] = { type: 'boolean' };
     const { values } = parseArgs({ args, options });
-    const allowed = { keygen: ['private', 'public'], pack: ['config', 'key', 'out'], verify: ['bundle', 'key', 'require-expiry'], export: ['bundle', 'key', 'out', 'allow-expired'], activate: ['bundle', 'key', 'store', 'allow-expired'], rollback: ['key', 'store', 'allow-expired'], serve: ['key', 'store', 'host', 'port', 'allow-expired'], doctor: ['bundle', 'key', 'check-mirrors', 'allow-local', 'require-expiry'] };
+    const allowed = { keygen: ['private', 'public'], pack: ['config', 'key', 'out'], verify: ['bundle', 'key', 'require-expiry'], export: ['bundle', 'key', 'out', 'require-expiry', 'allow-expired'], activate: ['bundle', 'key', 'store', 'require-expiry', 'allow-expired'], rollback: ['key', 'store', 'require-expiry', 'allow-expired'], serve: ['key', 'store', 'host', 'port', 'require-expiry', 'allow-expired'], doctor: ['bundle', 'key', 'check-mirrors', 'allow-local', 'require-expiry'] };
     if (!allowed[command] || Object.keys(values).some((v) => v !== 'json' && !allowed[command].includes(v))) throw new HostingError('E_ARGS', 'Unknown command or option. Run --help.');
     const required = allowed[command].filter((v) => !['host', 'port', 'check-mirrors', 'allow-local', 'require-expiry', 'allow-expired'].includes(v));
     if (required.some((v) => !values[v])) throw new HostingError('E_ARGS', 'Missing required option. Run --help.');
@@ -47,17 +48,18 @@ try {
         const r = verifyBundle(await readBounded(values.bundle), key), { expiresAt } = r.manifest, stale = expired(r.manifest);
         if (values['require-expiry']) requireExpiry(r.manifest);
         // Exit code 0: the signature is valid. The warning also goes to stderr so that it shows when stdout is parsed.
-        output({ ok: true, ...stale && { warning: expiredMessage(r.manifest) }, releaseId: r.id, fingerprint: r.fingerprint, files: r.files.size, ...expiresAt && { expiresAt, expired: stale } });
+        output({ ok: true, ...stale && { warning: expiredMessage(r.manifest) }, releaseId: r.id, fingerprint: r.fingerprint, files: r.files.size,
+          ...expiresAt ? { expiresAt, expired: stale } : { expiry: 'none. This release has no expiry date (schema v1), so an old copy verifies the same as the current one; --require-expiry refuses it.' } });
       }
-      const allowExpired = !!values['allow-expired'];
-      if (command === 'export') output({ ok: true, ...await exportStatic(values.bundle, key, values.out, { allowExpired }) });
-      if (command === 'activate') output({ ok: true, ...await activate(values.bundle, values.store, key, { allowExpired }) });
-      if (command === 'rollback') output({ ok: true, ...await rollback(values.store, key, { allowExpired }) });
+      const allowExpired = !!values['allow-expired'], expiryRequired = !!values['require-expiry'];
+      if (command === 'export') output({ ok: true, ...await exportStatic(values.bundle, key, values.out, { allowExpired, requireExpiry: expiryRequired }) });
+      if (command === 'activate') output({ ok: true, ...await activate(values.bundle, values.store, key, { allowExpired, requireExpiry: expiryRequired }) });
+      if (command === 'rollback') output({ ok: true, ...await rollback(values.store, key, { allowExpired, requireExpiry: expiryRequired }) });
       if (command === 'doctor') { const result = await doctor({ bundle: values.bundle, key, checkMirrors: !!values['check-mirrors'], allowLocal: !!values['allow-local'], requireExpiry: !!values['require-expiry'] }); output(result); if (!result.ok) process.exitCode = 1; }
       if (command === 'serve') {
         const port = values.port === undefined ? 4198 : Number(values.port);
         if (!Number.isInteger(port) || port < 0 || port > 65535) throw new HostingError('E_ARGS', 'Port must be an integer from 0 to 65535.');
-        const server = await serve({ store: values.store, key, host: values.host || '127.0.0.1', port, allowExpired });
+        const server = await serve({ store: values.store, key, host: values.host || '127.0.0.1', port, allowExpired, requireExpiry: expiryRequired });
         output({ ok: true, schema: 'evolve-hosting.server.v1', address: server.address(), portal: '/__evolve/',
           ...allowExpired && { warning: 'Started with --allow-expired: this mirror keeps serving its release after the release expires, so visitors may get an out-of-date copy.' } });
         for (const signal of ['SIGTERM', 'SIGINT']) process.once(signal, () => server.close());

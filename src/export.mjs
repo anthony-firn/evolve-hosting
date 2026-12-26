@@ -4,8 +4,8 @@ import { readBounded, verifyBundle } from './release.mjs';
 import { mirrorMetadata, securityHeaders } from './server.mjs';
 import { HostingError, refuseExpired } from './protocol.mjs';
 /** Verify everything before writing; activate a complete static tree by rename. */
-export async function exportStatic(bundlePath, key, destination, { allowExpired = false } = {}) {
-  const release = verifyBundle(await readBounded(bundlePath), key), output = resolve(destination), warning = refuseExpired(release.manifest, allowExpired);
+export async function exportStatic(bundlePath, key, destination, { allowExpired = false, requireExpiry = false } = {}) {
+  const release = verifyBundle(await readBounded(bundlePath), key), output = resolve(destination), warning = refuseExpired(release.manifest, allowExpired, requireExpiry);
   try { await lstat(output); throw new HostingError('E_EXISTS', 'Export destination already exists.'); }
   catch (error) { if (error.code !== 'ENOENT') throw error; }
   await mkdir(dirname(output), { recursive: true });
