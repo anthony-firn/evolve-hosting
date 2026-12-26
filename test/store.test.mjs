@@ -86,3 +86,31 @@ test('static export verifies before writing and never replaces an existing direc
   await assert.rejects(exportStatic(bad, f.key, join(f.root, 'never-published')));
   await assert.rejects(readFile(join(f.root, 'never-published/index.html')), { code: 'ENOENT' });
 });
+
+test('activate, export and serve refuse an expired release unless allowExpired, which warns', async t => {
+  const { exportStatic } = await import('../src/export.mjs');
+  const f = await fixture(t), v2 = { schema: 'evolve-hosting.release.v2', createdAt: '2020-01-01T00:00:00.000Z', expiresAt: '2020-04-01T00:00:00.000Z' };
+  const expiredPath = await f.signed('expired.json', m => Object.assign(m, v2));
+  await assert.rejects(activate(expiredPath, f.store, f.key), { code: 'E_EXPIRED', message: /expired at 2020-04-01T00:00:00\.000Z.*--allow-expired/ });
+  assert.equal(await stateAt(f.store), null);
+  await assert.rejects(exportStatic(expiredPath, f.key, join(f.root, 'refused')), { code: 'E_EXPIRED' });
+  await assert.rejects(readFile(join(f.root, 'refused/index.html')), { code: 'ENOENT' });
+  const exported = await exportStatic(expiredPath, f.key, join(f.root, 'allowed'), { allowExpired: true });
+  assert.match(exported.warning, /expired/); assert.equal(await readFile(join(f.root, 'allowed/index.html'), 'utf8'), '<h1>First release</h1>');
+  assert.match((await activate(expiredPath, f.store, f.key, { allowExpired: true })).warning, /--allow-expired/);
+  await assert.rejects(serve({ store: f.store, key: f.key, port: 0 }), { code: 'E_EXPIRED' });
+  const server = await serve({ store: f.store, key: f.key, port: 0, allowExpired: true }); t.after(() => server.close());
+  assert.equal(await (await fetch(`http://127.0.0.1:${server.address().port}`)).text(), '<h1>First release</h1>');
+  // A current release still replaces an expired one without the override.
+  assert.equal((await activate(await f.next(2), f.store, f.key)).warning, undefined);
+});
+
+test('a mirror stops serving its release once the release expires', async t => {
+  const f = await fixture(t), expiresAt = new Date(Date.now() + 2500).toISOString();
+  await activate(await f.signed('soon.json', m => Object.assign(m, { schema: 'evolve-hosting.release.v2', expiresAt })), f.store, f.key);
+  const server = await serve({ store: f.store, key: f.key, port: 0 }); t.after(() => server.close());
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  assert.equal(await (await fetch(origin)).text(), '<h1>First release</h1>');
+  await new Promise(resolve => setTimeout(resolve, Date.parse(expiresAt) - Date.now() + 100));
+  const response = await fetch(origin); assert.equal(response.status, 503); assert.match(await response.text(), /has expired/);
+});

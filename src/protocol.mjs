@@ -68,11 +68,18 @@ export function validateManifest(m) {
 }
 /** A signed release past its expiresAt may be a stale copy that a mirror kept serving. A v1 release has no expiry. */
 export const expired = (manifest) => manifest.expiresAt !== undefined && Date.parse(manifest.expiresAt) <= Date.now();
+export const expiredMessage = (manifest) => `This release expired at ${manifest.expiresAt}. A mirror may be serving an out-of-date copy; get the current release from the publisher.`;
 /** The require-expiry policy. An old v1 release never stops verifying, so it is refused, and so is an expired release. */
 export function requireExpiry(manifest) {
   requireThat(manifest.expiresAt !== undefined, 'E_NO_EXPIRY', 'This release has no expiry date (schema v1), and expiry is required: an old v1 copy never stops verifying. Get a v2 release from the publisher.');
-  requireThat(!expired(manifest), 'E_EXPIRED', `This release expired at ${manifest.expiresAt}. A mirror may be serving an out-of-date copy; get the current release from the publisher.`);
+  requireThat(!expired(manifest), 'E_EXPIRED', expiredMessage(manifest));
   return manifest;
+}
+/** activate, export and serve refuse an expired release unless the operator passed --allow-expired; then they warn. */
+export function refuseExpired(manifest, allowExpired = false) {
+  if (!expired(manifest)) return {};
+  requireThat(allowExpired, 'E_EXPIRED', expiredMessage(manifest) + ' Pass --allow-expired to use it anyway.');
+  return { warning: expiredMessage(manifest) + ' Used anyway because --allow-expired was passed.' };
 }
 export function parseEnvelope(value) {
   exact(value, ['schema', 'manifest', 'signature', 'assets']);

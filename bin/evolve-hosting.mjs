@@ -5,34 +5,38 @@ import { activate, rollback } from '../src/store.mjs';
 import { serve } from '../src/server.mjs';
 import { exportStatic } from '../src/export.mjs';
 import { doctor } from '../src/doctor.mjs';
-import { HostingError, expired, requireExpiry } from '../src/protocol.mjs';
+import { HostingError, expired, expiredMessage, requireExpiry } from '../src/protocol.mjs';
 const usage = `Evolve Hosting — Node 22.18+
 keygen   --private PATH --public PATH
 pack     --config PATH --key PRIVATE_KEY --out PATH
 verify   --bundle PATH --key PUBLIC_KEY [--require-expiry]
-export   --bundle PATH --key PUBLIC_KEY --out NEW_DIRECTORY
-activate --bundle PATH --key PUBLIC_KEY --store PATH
+export   --bundle PATH --key PUBLIC_KEY --out NEW_DIRECTORY [--allow-expired]
+activate --bundle PATH --key PUBLIC_KEY --store PATH [--allow-expired]
 rollback --key PUBLIC_KEY --store PATH
-serve    --key PUBLIC_KEY --store PATH [--host 127.0.0.1] [--port 4198]
+serve    --key PUBLIC_KEY --store PATH [--host 127.0.0.1] [--port 4198] [--allow-expired]
 doctor   --bundle PATH --key PUBLIC_KEY [--require-expiry] [--check-mirrors [--allow-local]]
 --require-expiry refuses a release with no expiry date (schema v1), which never stops verifying, and an expired one.
+export, activate and serve refuse an expired release; --allow-expired uses it anyway, with a warning. verify warns.
 An encrypted signing key (BEGIN ENCRYPTED PRIVATE KEY) is unlocked with a passphrase typed at the terminal, read from the
 inherited file descriptor named in EVOLVE_HOSTING_KEY_PASSPHRASE_FD, or taken from EVOLVE_HOSTING_KEY_PASSPHRASE. There is
 no passphrase option. An unencrypted signing key must have mode 0600 or stricter.
 All commands accept --json. No command provisions cloud services, changes DNS or sends payments.
 Default serving is loopback-only; use a trusted HTTPS reverse proxy for public access.`;
 const args = process.argv.slice(2), json = args.includes('--json');
-const output = (value) => console.log(json ? JSON.stringify(value) : Object.entries(value).map(([k, v]) => `${k}: ${typeof v === 'object' ? JSON.stringify(v) : v}`).join('\n'));
+const output = (value) => {
+  console.log(json ? JSON.stringify(value) : Object.entries(value).map(([k, v]) => `${k}: ${typeof v === 'object' ? JSON.stringify(v) : v}`).join('\n'));
+  if (value.warning) process.stderr.write(`WARNING: ${value.warning}\n`);
+};
 try {
   if (!args.length || args.includes('--help')) { console.log(json ? JSON.stringify({ ok: true, usage }) : usage); }
   else {
     const command = args.shift();
     const options = Object.fromEntries(['private', 'public', 'config', 'key', 'out', 'bundle', 'store', 'host', 'port'].map((k) => [k, { type: 'string' }]));
-    for (const flag of ['json', 'check-mirrors', 'allow-local', 'require-expiry']) options[flag] = { type: 'boolean' };
+    for (const flag of ['json', 'check-mirrors', 'allow-local', 'require-expiry', 'allow-expired']) options[flag] = { type: 'boolean' };
     const { values } = parseArgs({ args, options });
-    const allowed = { keygen: ['private', 'public'], pack: ['config', 'key', 'out'], verify: ['bundle', 'key', 'require-expiry'], export: ['bundle', 'key', 'out'], activate: ['bundle', 'key', 'store'], rollback: ['key', 'store'], serve: ['key', 'store', 'host', 'port'], doctor: ['bundle', 'key', 'check-mirrors', 'allow-local', 'require-expiry'] };
+    const allowed = { keygen: ['private', 'public'], pack: ['config', 'key', 'out'], verify: ['bundle', 'key', 'require-expiry'], export: ['bundle', 'key', 'out', 'allow-expired'], activate: ['bundle', 'key', 'store', 'allow-expired'], rollback: ['key', 'store'], serve: ['key', 'store', 'host', 'port', 'allow-expired'], doctor: ['bundle', 'key', 'check-mirrors', 'allow-local', 'require-expiry'] };
     if (!allowed[command] || Object.keys(values).some((v) => v !== 'json' && !allowed[command].includes(v))) throw new HostingError('E_ARGS', 'Unknown command or option. Run --help.');
-    const required = allowed[command].filter((v) => !['host', 'port', 'check-mirrors', 'allow-local', 'require-expiry'].includes(v));
+    const required = allowed[command].filter((v) => !['host', 'port', 'check-mirrors', 'allow-local', 'require-expiry', 'allow-expired'].includes(v));
     if (required.some((v) => !values[v])) throw new HostingError('E_ARGS', 'Missing required option. Run --help.');
     const plaintext = { warning: 'The signing key is stored unencrypted. Encrypt it; see "Signing key" in docs/security.md.' };
     if (command === 'keygen') output({ ok: true, ...await generateKeys(values.private, values.public), ...plaintext });
@@ -42,18 +46,20 @@ try {
       if (command === 'verify') {
         const r = verifyBundle(await readBounded(values.bundle), key), { expiresAt } = r.manifest, stale = expired(r.manifest);
         if (values['require-expiry']) requireExpiry(r.manifest);
-        output({ ok: true, releaseId: r.id, fingerprint: r.fingerprint, files: r.files.size, ...expiresAt && { expiresAt, expired: stale },
-          ...stale && { warning: 'This release has expired. A mirror may be serving an out-of-date copy; get the current release from the publisher.' } });
+        // Exit code 0: the signature is valid. The warning also goes to stderr so that it shows when stdout is parsed.
+        output({ ok: true, ...stale && { warning: expiredMessage(r.manifest) }, releaseId: r.id, fingerprint: r.fingerprint, files: r.files.size, ...expiresAt && { expiresAt, expired: stale } });
       }
-      if (command === 'export') output({ ok: true, ...await exportStatic(values.bundle, key, values.out) });
-      if (command === 'activate') output({ ok: true, ...await activate(values.bundle, values.store, key) });
+      const allowExpired = !!values['allow-expired'];
+      if (command === 'export') output({ ok: true, ...await exportStatic(values.bundle, key, values.out, { allowExpired }) });
+      if (command === 'activate') output({ ok: true, ...await activate(values.bundle, values.store, key, { allowExpired }) });
       if (command === 'rollback') output({ ok: true, ...await rollback(values.store, key) });
       if (command === 'doctor') { const result = await doctor({ bundle: values.bundle, key, checkMirrors: !!values['check-mirrors'], allowLocal: !!values['allow-local'], requireExpiry: !!values['require-expiry'] }); output(result); if (!result.ok) process.exitCode = 1; }
       if (command === 'serve') {
         const port = values.port === undefined ? 4198 : Number(values.port);
         if (!Number.isInteger(port) || port < 0 || port > 65535) throw new HostingError('E_ARGS', 'Port must be an integer from 0 to 65535.');
-        const server = await serve({ store: values.store, key, host: values.host || '127.0.0.1', port });
-        output({ ok: true, schema: 'evolve-hosting.server.v1', address: server.address(), portal: '/__evolve/' });
+        const server = await serve({ store: values.store, key, host: values.host || '127.0.0.1', port, allowExpired });
+        output({ ok: true, schema: 'evolve-hosting.server.v1', address: server.address(), portal: '/__evolve/',
+          ...allowExpired && { warning: 'Started with --allow-expired: this mirror keeps serving its release after the release expires, so visitors may get an out-of-date copy.' } });
         for (const signal of ['SIGTERM', 'SIGINT']) process.once(signal, () => server.close());
       }
     }

@@ -2,7 +2,7 @@ import { mkdir, open, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { fingerprint, readBounded, readJSON, verifyBundle } from './release.mjs';
-import { HostingError, requireThat } from './protocol.mjs';
+import { HostingError, refuseExpired, requireThat } from './protocol.mjs';
 const releasePath = (root, id) => {
   requireThat(typeof id === 'string' && /^[a-f0-9]{64}$/.test(id), 'E_STATE', 'Invalid release identifier.');
   return join(root, 'releases', id + '.json');
@@ -33,14 +33,14 @@ async function commit(root, state) {
   try { await writeFile(temporary, JSON.stringify(state) + '\n', { flag: 'wx', mode: 0o600 }); await rename(temporary, join(root, 'active.json')); }
   finally { await rm(temporary, { force: true }); }
 }
-export async function activate(bundlePath, root, key) {
-  const candidate = verifyBundle(await readBounded(bundlePath), key);
+export async function activate(bundlePath, root, key, { allowExpired = false } = {}) {
+  const candidate = verifyBundle(await readBounded(bundlePath), key), warning = refuseExpired(candidate.manifest, allowExpired);
   return locked(root, async (directory) => {
     const state = await stateAt(directory);
     if (state) {
       const current = await loadActive(directory, key);
       requireThat(current.manifest.project.id === candidate.manifest.project.id, 'E_PROJECT', 'A mirror store serves one project.');
-      if (state.current === candidate.id) return { id: candidate.id, changed: false };
+      if (state.current === candidate.id) return { id: candidate.id, changed: false, ...warning };
       requireThat(candidate.manifest.sequence > state.highWater, 'E_DOWNGRADE', 'Activation needs a higher sequence; use explicit rollback for the previous release.');
     }
     const path = releasePath(directory, candidate.id);
@@ -51,7 +51,7 @@ export async function activate(bundlePath, root, key) {
     }
     await commit(directory, { schema: 'evolve-hosting.active.v1', project: candidate.manifest.project.id, fingerprint: candidate.fingerprint,
       current: candidate.id, previous: state?.current ?? null, highWater: candidate.manifest.sequence });
-    return { id: candidate.id, changed: true };
+    return { id: candidate.id, changed: true, ...warning };
   });
 }
 export async function rollback(root, key) {

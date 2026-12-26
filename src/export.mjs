@@ -2,10 +2,10 @@ import { mkdir, mkdtemp, chmod, writeFile, copyFile, rename, rm, lstat } from 'n
 import { dirname, resolve } from 'node:path';
 import { readBounded, verifyBundle } from './release.mjs';
 import { mirrorMetadata, securityHeaders } from './server.mjs';
-import { HostingError } from './protocol.mjs';
+import { HostingError, refuseExpired } from './protocol.mjs';
 /** Verify everything before writing; activate a complete static tree by rename. */
-export async function exportStatic(bundlePath, key, destination) {
-  const release = verifyBundle(await readBounded(bundlePath), key), output = resolve(destination);
+export async function exportStatic(bundlePath, key, destination, { allowExpired = false } = {}) {
+  const release = verifyBundle(await readBounded(bundlePath), key), output = resolve(destination), warning = refuseExpired(release.manifest, allowExpired);
   try { await lstat(output); throw new HostingError('E_EXISTS', 'Export destination already exists.'); }
   catch (error) { if (error.code !== 'ENOENT') throw error; }
   await mkdir(dirname(output), { recursive: true });
@@ -23,5 +23,5 @@ export async function exportStatic(bundlePath, key, destination) {
     await write('_headers', '/*\n' + Object.entries({ ...securityHeaders, 'Access-Control-Allow-Origin': '*' }).map(([name, value]) => `  ${name}: ${value}`).join('\n') + '\n');
     await chmod(staging, 0o755); await rename(staging, output);
   } finally { await rm(staging, { recursive: true, force: true }); }
-  return { id: release.id, files: release.files.size, output };
+  return { id: release.id, files: release.files.size, output, ...warning };
 }

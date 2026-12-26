@@ -222,3 +222,21 @@ test('a signing key is treated as encrypted only if it parses as encrypted, and 
   const genuine = await packWith('encrypted-relabelled.key.pem', encrypted.replaceAll('ENCRYPTED PRIVATE KEY', 'PRIVATE KEY'));
   assert.equal(genuine.status, 0, genuine.stdout); assert.equal(genuine.parsed.warning, undefined);
 });
+
+test('the CLI refuses an expired release for activate, export and serve unless --allow-expired, and warnings go to stderr', async t => {
+  const f = await fixture(t);
+  const expiredPath = await f.signed('expired.json', m => Object.assign(m, { schema: 'evolve-hosting.release.v2', createdAt: '2020-01-01T00:00:00.000Z', expiresAt: '2020-04-01T00:00:00.000Z' }));
+  const warned = /^WARNING: This release expired at 2020-04-01T00:00:00\.000Z\./;
+  for (const args of [['activate', '--bundle', expiredPath, '--key', f.publicPath, '--store', f.store], ['export', '--bundle', expiredPath, '--key', f.publicPath, '--out', join(f.root, 'site')]]) {
+    const refused = cli(args);
+    assert.equal(refused.status, 1, args[0]); assert.equal(refused.parsed.error.code, 'E_EXPIRED'); assert.match(refused.parsed.error.message, /--allow-expired/);
+    const allowed = cli([...args, '--allow-expired']);
+    assert.equal(allowed.status, 0, allowed.stdout); assert.match(allowed.parsed.warning, /expired/); assert.match(allowed.stderr, warned);
+  }
+  // The store now holds the expired release: serve refuses to start instead of serving it.
+  const served = cli(['serve', '--key', f.publicPath, '--store', f.store, '--port', '0'], { timeout: 10_000 });
+  assert.equal(served.signal, null, 'serve exits instead of serving'); assert.equal(served.status, 1); assert.equal(served.parsed.error.code, 'E_EXPIRED');
+  // verify keeps exit code 0 for a valid signature, with the warning on stderr as well as in its output.
+  const verified = cli(['verify', '--bundle', expiredPath, '--key', f.publicPath]);
+  assert.equal(verified.status, 0); assert.equal(verified.parsed.expired, true); assert.match(verified.parsed.warning, /expired at 2020-04-01/); assert.match(verified.stderr, warned);
+});

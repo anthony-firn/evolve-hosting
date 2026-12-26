@@ -2,7 +2,7 @@ import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { loadActive, stateAt } from './store.mjs';
-import { safePath } from './protocol.mjs';
+import { refuseExpired, safePath } from './protocol.mjs';
 export const securityHeaders = {
   'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer',
   'Content-Security-Policy': "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; connect-src 'self' https:; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'; require-trusted-types-for 'script'",
@@ -11,16 +11,20 @@ const types = { html: 'text/html; charset=utf-8', js: 'text/javascript; charset=
 export function mirrorMetadata(active) {
   return { schema: 'evolve-hosting.mirror.v1', releaseId: active.id, fingerprint: active.fingerprint, manifest: active.manifest };
 }
-export async function serve({ store, key, host = '127.0.0.1', port = 4198, retryMs = 5000 }) {
+export async function serve({ store, key, host = '127.0.0.1', port = 4198, retryMs = 5000, allowExpired = false }) {
   let active = await loadActive(store, key), reload = null;
+  refuseExpired(active.manifest, allowExpired);
   // One verification per changed pointer, shared by concurrent requests. A failure is reused for retryMs so a
   // broken store is not re-read and re-hashed on every request.
   const current = async () => {
     const state = await stateAt(store);
-    if (state?.current === active.id && state?.fingerprint === active.fingerprint) return;
-    const pointer = JSON.stringify(state);
-    if (reload?.pointer !== pointer || Date.now() - reload.at >= retryMs) reload = { pointer, at: Date.now(), result: loadActive(store, key) };
-    active = await reload.result;
+    if (state?.current !== active.id || state?.fingerprint !== active.fingerprint) {
+      const pointer = JSON.stringify(state);
+      if (reload?.pointer !== pointer || Date.now() - reload.at >= retryMs) reload = { pointer, at: Date.now(), result: loadActive(store, key) };
+      active = await reload.result;
+    }
+    // A release that expires while it is served stops being served, like one that had expired before it was loaded.
+    refuseExpired(active.manifest, allowExpired);
   };
   const server = createServer(async (req, res) => {
     const send = (status, bytes, type, extra = {}) => {
@@ -48,7 +52,7 @@ export async function serve({ store, key, host = '127.0.0.1', port = 4198, retry
       const data = active.files.get(asset);
       if (!data) return send(404, 'Not found', 'text/plain');
       send(200, data, types[asset.split('.').at(-1).toLowerCase()] || 'application/octet-stream');
-    } catch { send(503, 'Mirror could not load a verified release. Retry after an operator checks its state.', 'text/plain'); }
+    } catch (error) { send(503, error?.code === 'E_EXPIRED' ? 'The release on this mirror has expired. The operator needs the current release from the publisher.' : 'Mirror could not load a verified release. Retry after an operator checks its state.', 'text/plain'); }
   });
   server.headersTimeout = 10_000; server.requestTimeout = 15_000; server.keepAliveTimeout = 1000; server.maxHeadersCount = 64;
   await new Promise((resolve, reject) => { server.once('error', reject); server.listen(port, host, resolve); });
