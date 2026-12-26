@@ -49,7 +49,8 @@ test('mirror serves verified memory, exposes no state files, rejects writes and 
   const origin = `http://127.0.0.1:${server.address().port}`;
   for (const path of ['/active.json', '/publisher.key.pem', '/.env', '/__evolve/../../state/active.json', '/%2fetc%2fpasswd']) assert.equal((await fetch(origin + path)).status, 404);
   assert.equal((await fetch(origin, { method: 'POST', body: 'untrusted' })).status, 405);
-  const response = await fetch(origin); assert.match(response.headers.get('Content-Security-Policy'), /object-src 'none'/); assert.equal(response.headers.get('X-Content-Type-Options'), 'nosniff');
+  const response = await fetch(origin), csp = response.headers.get('Content-Security-Policy');
+  assert.match(csp, /object-src 'none'/); assert.match(csp, /require-trusted-types-for 'script'/); assert.equal(response.headers.get('X-Content-Type-Options'), 'nosniff');
   const metadata = await (await fetch(origin + '/.well-known/evolve-hosting.json')).json(); assert.equal(metadata.releaseId, f.release.id);
   const state = await stateAt(f.store); state.fingerprint = 'wrong'; await writeFile(join(f.store, 'active.json'), JSON.stringify(state));
   assert.equal((await fetch(origin)).status, 503);
@@ -78,6 +79,7 @@ test('static export verifies before writing and never replaces an existing direc
   assert.equal(metadata.releaseId, f.release.id);
   assert.ok((await readFile(join(output, '__evolve/app.js'))).length > 0);
   assert.match(await readFile(join(output, '__evolve/index.html'), 'utf8'), /href="\.\.\/" id="open-example"/);
+  assert.match(await readFile(join(output, '_headers'), 'utf8'), /Content-Security-Policy: .*require-trusted-types-for 'script'/);
   await assert.rejects(exportStatic(f.bundle, f.key, output), { code: 'E_EXISTS' });
   const bad = join(f.root, 'bad.json'), corrupt = structuredClone(f.release.envelope); corrupt.signature = 'A'.repeat(86) + '==';
   await writeFile(bad, JSON.stringify(corrupt));
