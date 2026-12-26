@@ -4,8 +4,9 @@ import { spawnSync } from 'node:child_process';
 import { generateKeyPairSync, sign } from 'node:crypto';
 import { lookup as dnsLookup } from 'node:dns/promises';
 import { readFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
 import { fixture } from './helpers.mjs';
-import { doctor } from '../src/doctor.mjs';
+import { doctor, pinnedFetch } from '../src/doctor.mjs';
 import { verifyBundle } from '../src/release.mjs';
 import { canonical } from '../src/protocol.mjs';
 import { mirrorMetadata } from '../src/server.mjs';
@@ -78,4 +79,29 @@ test('doctor reports a listed mirror serving a newer release signed by the same 
   assert.equal(stale.checks[2].ok, false); assert.equal(stale.checks[2].newerSequence, undefined);
   const latest = await doctor({ bundle: newerPath, key: f.key, checkMirrors: true, fetch: request, lookup: publicDNS });
   assert.equal(latest.checks[1].ok, true); assert.equal(latest.checks[1].newerSequence, undefined);
+});
+
+test('doctor connects to the address it checked and never resolves the mirror name again (DNS rebinding)', async t => {
+  const f = await fixture(t);
+  f.config.mirrors = [{ name: 'Rebinding', url: 'https://rebind.example/' }];
+  let answers = 0; const contacted = [];
+  // A rebinding name server: a public answer for the check, loopback for any later lookup.
+  const rebinding = async () => answers++ ? [{ address: '127.0.0.1', family: 4 }] : [{ address: '203.0.113.10', family: 4 }];
+  await doctor({ bundle: await f.next(2), key: f.key, checkMirrors: true, lookup: rebinding, fetch: async (url, options) => { contacted.push(options.address); throw Error('stop'); } });
+  assert.equal(answers, 1); assert.deepEqual(contacted, ['203.0.113.10']);
+  // The default request connects to the checked address, not to what the system resolver returns for the name.
+  let metadata = mirrorMetadata(f.release); const seen = [];
+  const server = createServer((req, res) => { seen.push(req.headers.host); res.writeHead(req.url === '/moved' ? 302 : 200, { Location: '/' }); res.end(JSON.stringify(metadata)); });
+  try { await new Promise((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.2', resolve); }); }
+  catch { return t.skip('needs the loopback address 127.0.0.2'); }
+  t.after(() => server.close());
+  const { port } = server.address(), at = { address: '127.0.0.2', family: 4 };
+  const response = await pinnedFetch(new URL(`http://name.invalid:${port}/.well-known/evolve-hosting.json`), at);
+  assert.equal(response.ok, true); await response.body.cancel();
+  assert.equal((await pinnedFetch(new URL(`http://name.invalid:${port}/moved`), at)).ok, false, 'redirects are not followed');
+  f.config.mirrors = [{ name: 'Local', url: `http://localhost:${port}/` }];
+  const bundle = await f.next(3); metadata = mirrorMetadata(verifyBundle(await readFile(bundle), f.key));
+  const result = await doctor({ bundle, key: f.key, checkMirrors: true, allowLocal: true, lookup: async () => [at] });
+  assert.equal(result.checks[1].ok, true, result.checks[1].message);
+  assert.deepEqual(seen, [`name.invalid:${port}`, `name.invalid:${port}`, `localhost:${port}`]);
 });
